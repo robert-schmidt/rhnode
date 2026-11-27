@@ -417,7 +417,9 @@ Lighthouse with checkpoint sync, ~1.2–1.5 TB, +16–32 GB RAM): it removes the
   still needs an archive beacon.
 - *Failover stays public.* l1proxy asks Geth first only while a 10 s probe finds it within `L1_MAX_BEHIND` (2) blocks
   of the public endpoints' head (src/chain/l1.ts): a syncing node answers with an old head and empty logs, not errors.
-  Any failure falls through to `L1_HTTP`. Nitro's `secondary-beacon-url` is the public beacon.
+  Any failure falls through to `L1_HTTP`. Blobs: Nitro's beacon URL is l1proxy, which asks `L1_BEACONS` in order (ours,
+  then the public one) and passes over a beacon that errors or answers 200 with fewer blobs than asked. Nitro's own
+  `secondary-beacon-url` is asked only on an error (blob_client.go, v3.12.2), so alone it would not cover that.
 - *Cost:* Geth is deprioritised (cpu_shares 256) and memory-capped; no port is published (outbound peers only).
   Estimates to replace with measurements after the first sync: Geth ~0.6 TB + ~1 GB/day and ~8 GB RAM, Lighthouse
   ~20 GB + ~0.1 TB of columns at today's ~6 blobs/block (0.25 TB at the target of 14, 0.37 TB at the max of 21).

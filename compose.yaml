@@ -89,6 +89,7 @@ services:
     environment:
       L1_HTTP: ${L1_HTTP:-https://eth.drpc.org|20} # url|rps,… first one up wins; dRPC is keyless and serves old logs (2026-10-30)
       L1_LOCAL: ${L1_LOCAL:-} # http://l1geth:8545 with the l1 profile: asked first while it is at the head (src/chain/l1.ts)
+      L1_BEACONS: ${L1_BEACONS:-} # beacon urls in order, ours first; used when Nitro's L1_BEACON is http://l1proxy:8545
 
   nitro:
     profiles: ["node"]
@@ -116,7 +117,9 @@ services:
       - --persistent.chain=/home/user/.arbitrum/robinhood
       - --parent-chain.connection.url=http://l1proxy:8545 # PublicNode's keyless RPC refuses logs older than ~128 blocks
       - --parent-chain.blob-client.beacon-url=${L1_BEACON:-https://ethereum-beacon-api.publicnode.com}
-      - --parent-chain.blob-client.secondary-beacon-url=${L1_BEACON_FALLBACK:-} # asked when the first one fails (our own beacon first, the public one here)
+      # asked only when the first one errors. A beacon that answers with blobs missing is not covered by it: with our own
+      # beacon, point L1_BEACON at l1proxy and list the beacons in L1_BEACONS instead
+      - --parent-chain.blob-client.secondary-beacon-url=${L1_BEACON_FALLBACK:-}
       - --node.feed.input.url=wss://feed.mainnet.chain.robinhood.com,wss://delayed-feed.mainnet.chain.robinhood.com
       - --execution.forwarding-target=https://rpc.mainnet.chain.robinhood.com
       # The validator in its watching mode: no wallet, no stake, no L1 transactions; it logs an error if an assertion on L1

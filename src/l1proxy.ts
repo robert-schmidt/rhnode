@@ -4,10 +4,12 @@
 // over to the next on errors and limits. Logs hosts only.
 // L1_LOCAL (e.g. http://l1geth:8545) is our own L1 node: asked first while it is at the head (./chain/l1.ts), and any
 // failure there falls through to the L1_HTTP list, so the public endpoints stay as the failover.
+// L1_BEACONS (urls in order, our own first) answers Nitro's beacon GETs when its beacon URL points here: a beacon that
+// errors, or answers with blobs missing, is passed over (./chain/l1.ts beaconGet).
 import http from "node:http";
 import { parseUpstreams } from "./config.ts";
 import { upstream, type RpcReply } from "./chain/upstream.ts";
-import { l1, l1Step } from "./chain/l1.ts";
+import { beaconGet, l1, l1Step } from "./chain/l1.ts";
 
 const list = parseUpstreams(process.env.L1_HTTP || "https://eth.drpc.org|20");
 const up = upstream(list, { attempts: 6, timeoutMs: 20_000, ordered: true }); // one provider's view of L1 at a time
@@ -49,7 +51,15 @@ async function one(r: Req) {
   }
 }
 
+const beacons = (process.env.L1_BEACONS ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+const bstat = beacons.map((u) => ({ host: new URL(u).host, ok: 0, miss: 0 }));
+
 http.createServer(async (req, res) => {
+  if (req.method === "GET") {
+    const r = await beaconGet(beacons, req.url ?? "/", bstat);
+    res.writeHead(r.status, { "content-type": "application/json", "content-length": Buffer.byteLength(r.body) });
+    return void res.end(r.body);
+  }
   let s = "";
   for await (const c of req) s += c;
   let out: unknown;
@@ -64,4 +74,4 @@ http.createServer(async (req, res) => {
   res.end(body);
 }).listen(8545, () => console.log(`[l1proxy] :8545 → ${[...(local ? [local] : []), ...list.map((u) => u.url)].map((u) => new URL(u).host).join(", ")}`));
 
-setInterval(() => console.log(JSON.stringify({ l1: up.stats(), ...(local ? { own: { on: l1.on, behind: l1.behind, ...stat } } : {}) })), 600_000);
+setInterval(() => console.log(JSON.stringify({ l1: up.stats(), ...(local ? { own: { on: l1.on, behind: l1.behind, ...stat } } : {}), ...(beacons.length ? { beacons: bstat } : {}) })), 600_000);

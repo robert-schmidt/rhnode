@@ -96,12 +96,13 @@ how many blobs Ethereum carries). Plan ~17–20 GB of RAM for the two. No port i
 sed -i 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=node,l1/' .env
 echo L1_LOCAL=http://l1geth:8545 >> .env && docker compose up -d l1geth l1beacon l1proxy
 docker compose logs -f l1proxy | grep '\[l1\]'      # "our node is at the head: using it" = Nitro's L1 reads are local
-# 2. When the beacon is synced, check that it returns a blob, then make it Nitro's first beacon (one Nitro restart):
-#    L1_BEACON=http://l1beacon:5052  L1_BEACON_FALLBACK=https://ethereum-beacon-api.publicnode.com
+# 2. When the beacon is synced, check that it returns a blob, then put it first (l1proxy recreated, one Nitro restart):
+#    L1_BEACON=http://l1proxy:8545  L1_BEACONS=http://l1beacon:5052,https://ethereum-beacon-api.publicnode.com
 ```
 
 The public endpoints stay in place as the failover: l1proxy uses Geth only while it is within `L1_MAX_BEHIND` blocks of
-them (src/chain/l1.ts), and Nitro asks the fallback beacon whenever the first one fails.
+them (src/chain/l1.ts), and for blobs it asks `L1_BEACONS` in order, passing over a beacon that errors or answers with
+a blob missing (Nitro's own `secondary-beacon-url` only covers an error).
 
 ## Serving it
 

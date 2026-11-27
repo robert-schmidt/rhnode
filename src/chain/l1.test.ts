@@ -27,3 +27,26 @@ test("l1: a reference that fails keeps the last distance; a head that stops movi
   assert.equal(probe(h, null), true);
   assert.equal(probe(h, null), false); // the third
 });
+
+test("beacon: the first full answer wins; an error, no answer, or a 200 with blobs missing moves on", async () => {
+  const { beaconGet } = await import("./l1.ts");
+  const answers: Record<string, () => Response> = {};
+  globalThis.fetch = (async (url: string) => answers[new URL(url).hostname]()) as unknown as typeof fetch;
+  const list = ["http://own:5052/", "https://public.example/key"], blobs = "/eth/v1/beacon/blobs/9?versioned_hashes=0x01&versioned_hashes=0x02";
+  const ok = (n: number) => () => new Response(JSON.stringify({ data: Array(n).fill("0x00") }));
+  answers["public.example"] = ok(2);
+  answers.own = ok(2);
+  assert.equal((await beaconGet(list, blobs)).body, '{"data":["0x00","0x00"]}');
+  const stat = [{ ok: 0, miss: 0 }, { ok: 0, miss: 0 }];
+  answers.own = ok(1); // one of the two blobs
+  assert.equal(JSON.parse((await beaconGet(list, blobs, stat)).body).data.length, 2);
+  answers.own = () => new Response("syncing", { status: 404 });
+  assert.equal((await beaconGet(list, blobs, stat)).status, 200);
+  answers.own = () => { throw new Error("refused"); };
+  assert.equal((await beaconGet(list, blobs, stat)).status, 200);
+  assert.deepEqual(stat, [{ ok: 0, miss: 3 }, { ok: 3, miss: 0 }]);
+  answers.own = ok(0); // not a blob read: any 200 is an answer
+  assert.equal((await beaconGet(list, "/eth/v1/beacon/genesis")).body, '{"data":[]}');
+  answers["public.example"] = () => new Response("gone", { status: 404 }); // nobody has them: Nitro sees the last answer
+  assert.equal((await beaconGet(list, blobs)).status, 404);
+});

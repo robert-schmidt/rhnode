@@ -22,3 +22,21 @@ export function l1Step(head: number | null, ref: number | null, now: number): vo
   if (!why && !l1.on) { l1.on = true; console.log(`[l1] our node is at the head (${l1.behind} behind): using it`); }
   else if (why && l1.on && l1.bad >= BAD_PROBES) { l1.on = false; console.warn(`[l1] our node is not at the head (${why}, ${l1.bad} probes): public endpoints answer`); }
 }
+
+/** One beacon API GET for Nitro's blob reads, over `beacons` in order (our own first). The first that answers 200 wins,
+ *  except for blobs: a 200 with fewer blobs than the `versioned_hashes` asked counts as a miss too. Nitro's own
+ *  secondary-beacon-url only covers an error from the first (blob_client.go, v3.12.2): a beacon that answers 200 with
+ *  some blobs missing fails the read there with nothing else asked. All miss: the last answer goes back as it is. */
+export async function beaconGet(beacons: string[], pathQuery: string, stat: { ok: number; miss: number }[] = []): Promise<{ status: number; body: string }> {
+  const want = new URLSearchParams(pathQuery.split("?")[1] ?? "").getAll("versioned_hashes").length;
+  let last = { status: 502, body: '{"message":"no beacon answered"}' };
+  for (const [i, base] of beacons.entries()) {
+    try {
+      const r = await fetch(base.replace(/\/$/, "") + pathQuery, { signal: AbortSignal.timeout(10_000) });
+      last = { status: r.status, body: await r.text() };
+      if (r.ok && (!want || ((JSON.parse(last.body) as { data?: unknown[] }).data?.length ?? 0) >= want)) { if (stat[i]) stat[i].ok++; return last; }
+    } catch { /* no answer, or not JSON: the next one */ }
+    if (stat[i]) stat[i].miss++;
+  }
+  return last;
+}
