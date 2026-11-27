@@ -18,3 +18,14 @@ test("upstream: a node that isn't synced still answers for the blocks it has", a
   await rpc.call("eth_getBlockByHash", [`0x${"ab".repeat(32)}`, true]);
   assert.deepEqual(hosts, ["nitro:8547", "public.example", "public.example"]);
 });
+
+test("upstream: two clients on one budget spend it together", async () => {
+  globalThis.fetch = (async () => new Response('{"result":"0x1"}')) as unknown as typeof fetch;
+  const list = [{ url: "http://public.example", rps: 4 }], budget = new Float64Array(new SharedArrayBuffer(16));
+  const a = upstream(list, { budget }), b = upstream(list, { budget });
+  const t0 = Date.now();
+  for (let i = 0; i < 4; i++) await (i % 2 ? a : b).call("eth_chainId", []); // the 4 tokens it starts with
+  assert.ok(Date.now() - t0 < 100);
+  await a.call("eth_chainId", []); // the 5th waits for a refill (250 ms at 4 a second), whichever client asks
+  assert.ok(Date.now() - t0 >= 150, `the 5th call came after ${Date.now() - t0} ms`);
+});

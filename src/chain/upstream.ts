@@ -5,7 +5,7 @@
 import type { Upstream } from "../config.ts";
 import { isNitro, nitro, nitroSynced, watchNitro } from "./nitro.ts";
 
-type Ep = { host: string; url: string; rps: number; tokens: number; at: number; downUntil: number; fails: number; ok: number; err: number; nulls: number };
+type Ep = { host: string; url: string; rps: number; downUntil: number; fails: number; ok: number; err: number; nulls: number };
 
 export class RpcError extends Error {
   host: string;
@@ -18,10 +18,16 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** `ordered`: always the first endpoint that is up (failover), instead of spreading calls round-robin. A list with our
  *  node in it is always ordered, and the node is skipped while it isn't synced (src/chain/nitro.ts), except for a call
  *  whose first param is a block number it already has: after the 2026-11-02 power-off (69K blocks), ingest read every
- *  block from the official RPC at ~1,000 a minute while Nitro, already past it, sat idle. */
-export function upstream(list: Upstream[], opts: { timeoutMs?: number; attempts?: number; ordered?: boolean } = {}) {
+ *  block from the official RPC at ~1,000 a minute while Nitro, already past it, sat idle.
+ *  `budget`: where the rate budgets live, two numbers an endpoint in list order (tokens, when they were counted). A process
+ *  that runs several threads gives each the same shared memory (a Float64Array on a SharedArrayBuffer), so together they
+ *  spend one budget per endpoint instead of one each. ponytail: read-then-write, not atomic: two threads can take the
+ *  same last token (one call over). */
+export function upstream(list: Upstream[], opts: { timeoutMs?: number; attempts?: number; ordered?: boolean; budget?: Float64Array } = {}) {
   if (!list.length) throw new Error("no upstream endpoints");
-  const eps: Ep[] = list.map(({ url, rps }) => ({ host: new URL(url).host, url, rps, tokens: rps, at: Date.now(), downUntil: 0, fails: 0, ok: 0, err: 0, nulls: 0 }));
+  const eps: Ep[] = list.map(({ url, rps }) => ({ host: new URL(url).host, url, rps, downUntil: 0, fails: 0, ok: 0, err: 0, nulls: 0 }));
+  const b = opts.budget ?? new Float64Array(list.length * 2);
+  eps.forEach((e, k) => { if (!b[2 * k + 1]) { b[2 * k] = e.rps; b[2 * k + 1] = Date.now(); } }); // full, unless another thread already runs it
   const node = list.find((u) => isNitro(u.url));
   if (node) { watchNitro(node.url); opts = { ...opts, ordered: true }; }
   // blk: the block a call reads (a hash parses past any head, so it never counts)
@@ -34,11 +40,12 @@ export function upstream(list: Upstream[], opts: { timeoutMs?: number; attempts?
     for (;;) {
       const now = Date.now();
       for (let i = 0; i < eps.length; i++) {
-        const e = eps[((opts.ordered ? 0 : rr) + i) % eps.length];
-        e.tokens = Math.min(e.rps, e.tokens + ((now - e.at) / 1000) * e.rps);
-        e.at = now;
-        if (e.downUntil <= now && e.tokens >= 1 && usable(e, blk)) {
-          e.tokens -= 1;
+        const k = ((opts.ordered ? 0 : rr) + i) % eps.length, e = eps[k];
+        const since = b[2 * k + 1];
+        b[2 * k + 1] = now;
+        b[2 * k] = Math.min(e.rps, b[2 * k] + (Math.max(0, now - since) / 1000) * e.rps);
+        if (e.downUntil <= now && b[2 * k] >= 1 && usable(e, blk)) {
+          b[2 * k] -= 1;
           rr = (rr + i + 1) % eps.length;
           return e;
         }
