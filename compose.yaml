@@ -17,6 +17,7 @@ services:
       CLICKHOUSE_USER: ${CLICKHOUSE_USER:-rhnode}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in .env}
       CLICKHOUSE_DB: ${CLICKHOUSE_DB:-rhnode}
+      CH_MEM: ${CH_MEM:-6000000000} # bytes, clickhouse/limits.xml's max_server_memory_usage
     volumes:
       - clickhouse:/var/lib/clickhouse
       - ./clickhouse/limits.xml:/etc/clickhouse-server/config.d/limits.xml:ro
