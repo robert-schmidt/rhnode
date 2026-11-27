@@ -98,6 +98,7 @@ echo L1_LOCAL=http://l1geth:8545 >> .env && docker compose up -d l1geth l1beacon
 docker compose logs -f l1proxy | grep '\[l1\]'      # "our node is at the head: using it" = Nitro's L1 reads are local
 # 2. When the beacon is synced, check that it returns a blob, then put it first (l1proxy recreated, one Nitro restart):
 #    L1_BEACON=http://l1proxy:8545  L1_BEACONS=http://l1beacon:5052,https://ethereum-beacon-api.publicnode.com
+#    L1_BEACON_FALLBACK=https://ethereum-beacon-api.publicnode.com   (Nitro's own second beacon, for when l1proxy is down)
 ```
 
 The public endpoints stay in place as the failover: l1proxy uses Geth only while it is within `L1_MAX_BEHIND` blocks of

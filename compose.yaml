@@ -166,6 +166,7 @@ services:
     image: ethereum/client-go:v1.17.10
     restart: unless-stopped
     cpu_shares: 256 # tier 3: Nitro, ClickHouse and the indexers win
+    cpus: ${L1_GETH_CPUS:-0} # 0 = no cap. Shares only decide who waits; a cap is what keeps the first sync from heating the box
     stop_grace_period: 5m
     mem_limit: ${L1_GETH_MEM:-12g}
     memswap_limit: ${L1_GETH_MEM:-12g}
@@ -196,6 +197,7 @@ services:
     image: sigp/lighthouse:v8.3.3
     restart: unless-stopped
     cpu_shares: 256
+    cpus: ${L1_BEACON_CPUS:-0}
     stop_grace_period: 2m
     depends_on: [l1geth]
     mem_limit: ${L1_BEACON_MEM:-12g}

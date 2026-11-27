@@ -14,6 +14,26 @@ running=$(docker compose ps --status running --services 2>/dev/null)
 missing=$(docker compose config --services | grep -vxF "$running")
 if [ -n "$missing" ]; then echo "not running: $(echo $missing); starting"; docker compose up -d --no-recreate; fi
 
+# The L1 pair (profile l1, 2026-11-27): Docker restarts a Geth or Lighthouse that crashed, not one that stopped
+# answering. l1proxy routes around it (src/chain/l1.ts), so nothing breaks, and nothing brings it back either. Asked from
+# inside l1proxy (no port is published): no answer on 5 runs in a row (10 min) = restart, at most once an hour each.
+# A syncing node does answer (Geth with block 0, Lighthouse its version), so a sync is never interrupted.
+if echo "$running" | grep -qx l1proxy; then
+  L=/run/rhnode-l1; mkdir -p $L; now=$(date +%s)
+  for p in 'l1geth http://l1geth:8545 {"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}' 'l1beacon http://l1beacon:5052/eth/v1/node/version'; do
+    set -- $p; svc=$1
+    echo "$running" | grep -qx "$svc" || continue
+    if docker compose exec -T l1proxy node -e 'const [u, b] = process.argv.slice(1); fetch(u, { signal: AbortSignal.timeout(8000), ...(b ? { method: "POST", headers: { "content-type": "application/json" }, body: b } : {}) }).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))' "$2" ${3:+"$3"} </dev/null; then
+      rm -f $L/$svc.fails; continue
+    fi
+    n=$(( $(cat $L/$svc.fails 2>/dev/null || echo 0) + 1 )); echo $n > $L/$svc.fails
+    [ $n -ge 5 ] && [ $((now - $(cat $L/$svc.restarted 2>/dev/null || echo 0))) -ge 3600 ] || { echo "$svc: no answer ($n in a row)"; continue; }
+    echo "$svc: no answer on $n checks in a row; restarting"
+    echo $now > $L/$svc.restarted; rm -f $L/$svc.fails
+    docker compose restart -t 60 $svc
+  done
+fi
+
 # Nitro (2026-11-01, after the kernel OOM-killed it at 12:24 UTC and it replayed ~49K unsaved blocks): Docker restarts a
 # crashed Nitro, but not a stuck one, and a kill loses the state it hadn't persisted. So a clean restart (SIGINT, it
 # persists first; stop_grace_period 5m) when its head hasn't moved for 10 min (the chain moves ~10 blocks a second), or
