@@ -117,7 +117,11 @@ services:
       - --parent-chain.blob-client.beacon-url=${L1_BEACON:-https://ethereum-beacon-api.publicnode.com}
       - --node.feed.input.url=wss://feed.mainnet.chain.robinhood.com,wss://delayed-feed.mainnet.chain.robinhood.com
       - --execution.forwarding-target=https://rpc.mainnet.chain.robinhood.com
-      - --node.staker.enable=false
+      # The validator in its watching mode: no wallet, no stake, no L1 transactions; it logs an error if an assertion on L1
+      # disagrees with this node. It is also what prunes old sequencer messages (arbitrumdata: 300 GB of 1.2 TB unpruned
+      # after 7 months, 2026-11-27): Nitro only creates its message pruner with the staker on (arbnode/node.go, v3.12.2).
+      - --node.staker.enable=${NITRO_WATCHTOWER:-false}
+      - --node.staker.strategy=Watchtower
       - --execution.caching.state-scheme=path # must match the snapshot (full-path)
       - --execution.caching.database-cache=${NITRO_DB_CACHE:-768}
       - --execution.caching.trie-clean-cache=${NITRO_TRIE_CACHE:-384}
