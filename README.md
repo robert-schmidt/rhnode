@@ -83,6 +83,26 @@ docker compose logs -f nitro | grep 'created block'   # l2Block counts up to the
 
 On macOS, Docker Desktop's VM needs the memory for it (Settings → Resources) and its disk image on a drive with room.
 
+## Run your own L1 node (optional)
+
+Nitro reads Ethereum for the batches the sequencer posts: an execution RPC and a beacon API for the blobs. The public
+keyless ones work, but there is only one free beacon that serves blobs. The `l1` profile adds the pair to the same box:
+Geth (history only from the rollup's deployment block, so ~0.6 TB instead of ~1.3) and Lighthouse as a semi-supernode
+(since PeerDAS an ordinary beacon node cannot return whole blobs; half custody can, for ~0.1–0.4 TB more depending on
+how many blobs Ethereum carries). Plan ~17–20 GB of RAM for the two. No port is published and no stake is involved.
+
+```sh
+# 1. Start the pair. Geth snap-syncs from its peers (hours), Lighthouse starts from a checkpoint (minutes).
+sed -i 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=node,l1/' .env
+echo L1_LOCAL=http://l1geth:8545 >> .env && docker compose up -d l1geth l1beacon l1proxy
+docker compose logs -f l1proxy | grep '\[l1\]'      # "our node is at the head: using it" = Nitro's L1 reads are local
+# 2. When the beacon is synced, check that it returns a blob, then make it Nitro's first beacon (one Nitro restart):
+#    L1_BEACON=http://l1beacon:5052  L1_BEACON_FALLBACK=https://ethereum-beacon-api.publicnode.com
+```
+
+The public endpoints stay in place as the failover: l1proxy uses Geth only while it is within `L1_MAX_BEHIND` blocks of
+them (src/chain/l1.ts), and Nitro asks the fallback beacon whenever the first one fails.
+
 ## Serving it
 
 The API (Ethereum JSON-RPC, WebSocket subscriptions, Etherscan/Blockscout-compatible REST) is a separate service that
@@ -170,7 +190,7 @@ src/projector/  pools, balances/holders, prices + candles, trades
 src/promoter/   the history pass, on-demand history of tokens older than go-live, watched wallets
 src/discovery.ts launchpads from the chain: creations, token origins, markets, curve payouts
 src/explorer/   the block explorer pages
-src/l1proxy.ts  Nitro's L1 reads, with failover and no keyed URL in Nitro's logs
+src/l1proxy.ts  Nitro's L1 reads: our own L1 node first while it is at the head, then the public ones; no keyed URL in Nitro's logs
 nitro/          the chain's official config files, snapshot.sh
 ops/            deploy.sh (CI-gated releases), heal.sh (self-healing), backup.sh + restore.sh, systemd units
 migrations/     ClickHouse schema (applied in order on start)

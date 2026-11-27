@@ -407,6 +407,21 @@ start needs a blob archive. Set Nitro's secondary beacon URL if a second beacon 
 a tiny local failover proxy in front if needed. The robust answer is our own L1 pair on the same box (Reth or Geth +
 Lighthouse with checkpoint sync, ~1.2–1.5 TB, +16–32 GB RAM): it removes the single free beacon as a dependency.
 
+**Own L1 pair (2026-11-27, compose profile `l1`).** Geth + Lighthouse on the node box, sized to share it:
+- *Geth* keeps blocks and receipts only from the rollup's deployment block (`--history.chain=24994238:<hash>`, Geth
+  ≥ 1.17.9): Nitro reads logs, headers and transactions from there on, and `eth_call` only at latest/safe/finalized
+  (read from Nitro v3.12.2's inbox reader and BoLD code), so no older history and no archive state is needed.
+- *Lighthouse* runs as a semi-supernode. Since PeerDAS (Fusaka) an ordinary beacon node custodies a few data columns
+  and cannot return whole blobs; half of the columns is enough to rebuild them. Nitro calls
+  `/eth/v1/beacon/blobs/{slot}?versioned_hashes=…`. Blobs live 4096 epochs (~18 days), so a node that was off longer
+  still needs an archive beacon.
+- *Failover stays public.* l1proxy asks Geth first only while a 10 s probe finds it within `L1_MAX_BEHIND` (2) blocks
+  of the public endpoints' head (src/chain/l1.ts): a syncing node answers with an old head and empty logs, not errors.
+  Any failure falls through to `L1_HTTP`. Nitro's `secondary-beacon-url` is the public beacon.
+- *Cost:* Geth is deprioritised (cpu_shares 256) and memory-capped; no port is published (outbound peers only).
+  Estimates to replace with measurements after the first sync: Geth ~0.6 TB + ~1 GB/day and ~8 GB RAM, Lighthouse
+  ~20 GB + ~0.1 TB of columns at today's ~6 blobs/block (0.25 TB at the target of 14, 0.37 TB at the max of 21).
+
 ## 9. Milestones
 
 | | Deliverable | Done when |

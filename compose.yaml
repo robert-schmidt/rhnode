@@ -88,6 +88,7 @@ services:
     command: ["node", "src/l1proxy.ts"]
     environment:
       L1_HTTP: ${L1_HTTP:-https://eth.drpc.org|20} # url|rps,… first one up wins; dRPC is keyless and serves old logs (2026-10-30)
+      L1_LOCAL: ${L1_LOCAL:-} # http://l1geth:8545 with the l1 profile: asked first while it is at the head (src/chain/l1.ts)
 
   nitro:
     profiles: ["node"]
@@ -115,6 +116,7 @@ services:
       - --persistent.chain=/home/user/.arbitrum/robinhood
       - --parent-chain.connection.url=http://l1proxy:8545 # PublicNode's keyless RPC refuses logs older than ~128 blocks
       - --parent-chain.blob-client.beacon-url=${L1_BEACON:-https://ethereum-beacon-api.publicnode.com}
+      - --parent-chain.blob-client.secondary-beacon-url=${L1_BEACON_FALLBACK:-} # asked when the first one fails (our own beacon first, the public one here)
       - --node.feed.input.url=wss://feed.mainnet.chain.robinhood.com,wss://delayed-feed.mainnet.chain.robinhood.com
       - --execution.forwarding-target=https://rpc.mainnet.chain.robinhood.com
       # The validator in its watching mode: no wallet, no stake, no L1 transactions; it logs an error if an assertion on L1
@@ -151,6 +153,70 @@ services:
       - --pprof # :6071 on the compose network only (go tool pprof http://nitro:6071/debug/pprof/profile)
       - --pprof-cfg.addr=0.0.0.0
 
+  # Our own Ethereum L1 pair (COMPOSE_PROFILES=node,l1), so Nitro does not depend on public L1 endpoints: Geth for the
+  # execution RPC (behind l1proxy, L1_LOCAL) and Lighthouse for the blobs (L1_BEACON). The public endpoints stay as the
+  # failover (L1_HTTP, L1_BEACON_FALLBACK). Flags verified against client-go v1.17.10 and lighthouse v8.3.3 `--help`
+  # (2026-11-27). Infra like Nitro: ops/deploy.sh never restarts them. No port is published: the RPCs live on the
+  # compose network only, and peering is outbound.
+  l1geth:
+    profiles: ["l1"]
+    image: ethereum/client-go:v1.17.10
+    restart: unless-stopped
+    cpu_shares: 256 # tier 3: Nitro, ClickHouse and the indexers win
+    stop_grace_period: 5m
+    mem_limit: ${L1_GETH_MEM:-12g}
+    memswap_limit: ${L1_GETH_MEM:-12g}
+    volumes:
+      - l1geth:/root/.ethereum # Geth writes the engine API's JWT secret here (geth/jwtsecret); the beacon reads it
+    command:
+      - --mainnet
+      - --syncmode=snap
+      - --state.scheme=path
+      # Blocks and receipts only from the block the rollup's contracts were deployed in (nitro/robinhood-chain-info.json
+      # `deployed-at`, 2026-04-30): Nitro reads nothing older, and snap sync skips the rest. Needs Geth >= 1.17.9.
+      - --history.chain=24994238:0xeaf9c755467675307cb7431deeed7e60cdb5be8fd0f632994a6347e2ad5cb190
+      - --history.logs=0 # the log index covers everything kept (the default is the last ~year)
+      - --cache=${L1_GETH_CACHE:-2048}
+      - --maxpeers=${L1_GETH_PEERS:-25}
+      - --http
+      - --http.addr=0.0.0.0
+      - --http.vhosts=*
+      - --http.api=eth,net,web3
+      - --authrpc.addr=0.0.0.0
+      - --authrpc.vhosts=*
+
+  # Since PeerDAS (Fusaka, 2025-12) an ordinary beacon node keeps only a few data columns and cannot return whole
+  # blobs: --semi-supernode keeps half of them, enough to rebuild every blob for Nitro's
+  # /eth/v1/beacon/blobs/{slot} calls, for the 18 days the chain keeps blobs.
+  l1beacon:
+    profiles: ["l1"]
+    image: sigp/lighthouse:v8.3.3
+    restart: unless-stopped
+    cpu_shares: 256
+    stop_grace_period: 2m
+    depends_on: [l1geth]
+    mem_limit: ${L1_BEACON_MEM:-12g}
+    memswap_limit: ${L1_BEACON_MEM:-12g}
+    volumes:
+      - l1beacon:/data
+      - l1geth:/geth:ro
+    command:
+      - lighthouse
+      - bn
+      - --network=mainnet
+      - --datadir=/data
+      - --execution-endpoint=http://l1geth:8551
+      - --execution-jwt=/geth/geth/jwtsecret
+      - --checkpoint-sync-url=${L1_CHECKPOINT:-https://mainnet.checkpoint.sigp.io} # starts from a recent finalized state, minutes not days
+      - --semi-supernode
+      - --target-peers=${L1_BEACON_PEERS:-50}
+      - --disable-upnp
+      - --http
+      - --http-address=0.0.0.0
+      - --http-port=5052
+
 volumes:
   clickhouse:
   nitro:
+  l1geth:
+  l1beacon:

@@ -2,7 +2,7 @@
 # Release on the server: ops/deploy.sh [--infra] [ref]   (ref defaults to origin/main)
 #  1. The commit must have passed CI (GitHub check runs), unless DEPLOY_SKIP_CI=1.
 #  2. Rebuilds the app image and recreates only the app services (ingest, projector, promoter, l1proxy). ClickHouse,
-#     Redis and Nitro are never touched: their changed definitions are listed and applied only with --infra. Nitro needs
+#     Redis, Nitro and the L1 pair are never touched: their changed definitions are listed and applied only with --infra. Nitro needs
 #     minutes to stop cleanly and to come back.
 #  3. Waits for ingest to store new blocks; if it doesn't within 3 minutes, rolls back to the previous commit.
 # Migrations run when ingest starts; they're additive, so a rollback leaves them in place.
@@ -25,12 +25,12 @@ print("none" if not r else "|".join(bad) or "ok")')
   [ "$ci" = ok ] || { log "CI not green for ${NEXT%"${NEXT#???????}"}: $ci (DEPLOY_SKIP_CI=1 to override)"; exit 1; }
 fi
 
-APP=$(docker compose config --services | grep -vxE 'clickhouse|redis|nitro' | tr '\n' ' ')
+APP=$(docker compose config --services | grep -vxE 'clickhouse|redis|nitro|l1geth|l1beacon' | tr '\n' ' ')
 deploy() {
   git checkout -q --detach "$1"
   docker compose build -q $APP
   docker compose up -d --no-deps $APP
-  for s in $(docker compose config --services | grep -xE 'clickhouse|redis|nitro'); do
+  for s in $(docker compose config --services | grep -xE 'clickhouse|redis|nitro|l1geth|l1beacon'); do
     id=$(docker compose ps -q "$s"); want=$(docker compose config --hash "$s" | cut -d' ' -f2)
     have=$([ -n "$id" ] && docker inspect -f '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$id" || echo none)
     [ "$want" = "$have" ] && continue

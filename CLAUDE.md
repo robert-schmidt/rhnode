@@ -30,6 +30,11 @@ that read the chain, and gives more insight than either.
   With TRACES=tip, src/ingest/traces.ts traces every stored block by hash (callTracer, ~22 ms a block) one batch behind
   ingest, into raw_traces (every frame, reverted ones too, RAW_TTL_DAYS) for the stream's replay and the API's tx trace.
   Falling >1,000 blocks behind records a gap (ctl_trace_gaps) instead of stalling. Internal ETH is not kept forever (decided 2026-10-31): raw_traces' 14 days is enough. One exception: curve_payouts (below).
+- **Own L1 pair (2026-11-27):** compose profile `l1` = Geth (history from the rollup's deployment block only) + Lighthouse
+  as a semi-supernode (an ordinary beacon node cannot serve blobs since PeerDAS). l1proxy asks Geth first only while it
+  is at the head (src/chain/l1.ts); the public L1 endpoints and beacon stay as the failover. Infra like Nitro:
+  ops/deploy.sh never restarts it. Nitro runs its validator in watching mode (NITRO_WATCHTOWER: no stake, no
+  transactions), which is also what prunes confirmed sequencer messages.
 - **Launchpad discovery (2026-10-31):** launchpads are found from the chain, not a list (src/discovery.ts, migrations
   024/025): creations (every CREATE frame since tip tracing), token_origin (each ERC-20's first mint and its minter; a
   contract built in the launch tx is a helper, never the minter), token_markets (curve + graduation per launchpad token),
