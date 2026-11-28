@@ -284,6 +284,8 @@ const QUOTES = `SELECT DISTINCT toString(toFixedString(JSONExtractString(detail,
 // and a newly found curve is read by address from the by-wallet copy.
 const ERC20_STEP = 10_000, ERC20_MAX = 50_000, BATCH = 100, FAR = Number.MAX_SAFE_INTEGER;
 let quotes = { at: 0, q: [] as string[] };
+const FRESH_MS = 600_000;
+let freshAt = Date.now();
 // a busy curve's whole history can outlast the shared client's 60 s; ClickHouse finishes an insert the client gave up on
 const slow = createClient({ ...cfg.clickhouse, request_timeout: 600_000,
   clickhouse_settings: { send_progress_in_http_headers: 1, http_headers_progress_interval_ms: "10000" } }); // headers keep the socket alive
@@ -319,7 +321,11 @@ async function payouts(): Promise<number> {
     FROM (SELECT token, curve, curve_at FROM token_markets FINAL WHERE curve != '' AND curve_at > {since:UInt64}) AS m
     LEFT JOIN (SELECT token, time FROM token_origin FINAL WHERE token IN (SELECT token FROM token_markets FINAL WHERE curve != '' AND curve_at > {since:UInt64})) AS o
     ON o.token = m.token GROUP BY c ORDER BY v LIMIT ${BATCH} WITH TIES`, { since }); // only these tokens' origins: 133 MiB, not 629 (2026-11-05)
-  if (fresh.length) {
+  // A read costs the same ~10 s of CPU and ~55M rows with 26 curves as with 47 (the prices and the per-token reads it
+  // joins, not the curves: 2026-11-28), and while old tokens get their first look every round finds a few: new curves
+  // wait for a full batch, FRESH_MS at most, where there was a read a round (127 an hour).
+  if (fresh.length >= BATCH || (fresh.length && Date.now() - freshAt > FRESH_MS)) {
+    freshAt = Date.now();
     const floor = fresh.map((r) => r.t).sort()[0]; // no origin row is 1970 (all); ponytail: one floor per batch, the oldest token's; per-month batches if mixed ages cost too much
     await slow.command({ query: ERC20_PAYOUTS(OF_CURVES), query_params: { q, c: fresh.map((r) => r.c), lo: 0, hi: FAR, t0: floor }, clickhouse_settings: { workload: "bulk" } });
     const v = Math.max(...fresh.map((r) => Number(r.v)));
