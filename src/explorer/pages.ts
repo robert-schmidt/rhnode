@@ -497,15 +497,18 @@ async function tokenSection(rpc: Rpc, t: string, tok: Token): Promise<Html> {
        ORDER BY vol DESC, raw DESC LIMIT 10`, { t: [t] }),
     // PREWHERE on columns fixed per pool, so FINAL merges only these pools, not all 1.34M (WETH, 2026-11-01: 2.6 → 1.1 s
     // and 1.5 → 1.1 s, same rows)
-    rows<{ pool: string; hooks: string }>("SELECT pool, hooks FROM pools FINAL PREWHERE token0 = {t:String} OR token1 = {t:String}", { t }),
+    rows<{ pool: string; hooks: string; vn: string }>("SELECT pool, hooks, toString(venue) AS vn FROM pools FINAL PREWHERE token0 = {t:String} OR token1 = {t:String}", { t }),
   ]);
   const mp = card?.main_pool ?? null, d = card?.h24;
   const lab = await labelsOf(holders.map((h) => h.holder));
   const chartPool = mp?.pool ?? pools.find((p) => p.vf === 1)?.pl;
+  // with the curve it launched on, so a token that graduated this week keeps its days before (as /v1 candles do)
   const chart = chartPool ? await rows<{ h: number; c: number }>(
     `SELECT toUnixTimestamp(toStartOfHour(m)) AS h, argMax(cu, m) AS c FROM (
-       SELECT minute AS m, argMaxMerge(close_usd) AS cu FROM agg_candles_1m WHERE token = {t:String} AND pool = {p:String}
-         AND minute > now() - INTERVAL 7 DAY GROUP BY minute) WHERE cu > 0 GROUP BY h ORDER BY h`, { t, p: chartPool }) : [];
+       SELECT minute AS m, argMaxMerge(close_usd) AS cu FROM agg_candles_1m WHERE token = {t:String} AND pool IN {ps:Array(String)}
+         AND minute > now() - INTERVAL 7 DAY GROUP BY minute) WHERE cu > 0 GROUP BY h ORDER BY h`,
+    // ponytail: at most 3 curves; a token other launches are paired with has thousands of curves that are not its own
+    { t, ps: [...new Set([chartPool, ...own.filter((p) => p.vn === "curve").slice(0, 3).map((p) => p.pool)])] }) : [];
   const supply = BigInt(tok.supply || "0"), amt = (v: string | null) => (v == null ? "—" : units(BigInt(v), tok.decimals, 2));
   const ownSet = new Set(own.flatMap((p) => [p.pool, p.hooks]));
   const quote = (q: string) => (QUOTES[q] ? link("address", q, QUOTES[q]) : link("address", q));
@@ -536,7 +539,7 @@ ${mp ? html`<dt>Main pool</dt><dd><span class="mono">${short(mp.pool)}</span> <s
 <span class="muted small">liquidity ${money(mp.liquidity_usd)} in all, ${money(mp.liquidity_quote_usd)} on the sell side</span></dd>` : ""}
 ${d ? html`<dt>Trades, 24 h</dt><dd>${d.buys.toLocaleString("en-US")} buys by ${d.buyers.toLocaleString("en-US")} wallets, ${d.sells.toLocaleString("en-US")} sells by ${d.sellers.toLocaleString("en-US")}${d.top_wallet
   ? html` <span class="muted small">(largest trader ${link("address", d.top_wallet.wallet)}: ${(d.top_wallet.share * 100).toFixed(1)}%)</span>` : ""}</dd>` : ""}</dl>
-${chart.length ? html`<h3>Price, last 7 days <span class="muted small">(hourly close, pool ${short(chartPool!)})</span></h3>${sparkline(chart.map((r) => [r.h, r.c]))}` : ""}
+${chart.length ? html`<h3>Price, last 7 days <span class="muted small">(hourly close, pool ${short(chartPool!)}${own.some((p) => p.vn === "curve" && p.pool !== chartPool) ? " and its launch curve before" : ""})</span></h3>${sparkline(chart.map((r) => [r.h, r.c]))}` : ""}
 ${pools.length ? html`<h3>Pools (24 h)</h3><div class="tw"><table><tr><th>Pool</th><th>Venue</th><th>Quote</th><th class="num">Volume</th><th class="num">Gross</th><th></th></tr>
 ${pools.map((p) => html`<tr><td class="mono">${short(p.pl)}</td><td>${p.v}</td><td>${quote(p.q)}</td><td class="num">${usd(p.vol)}</td><td class="num muted">${usd(p.raw)}</td>
 <td>${p.pl === mp?.pool ? html`<span class="tag">main</span> ` : ""}${p.vf ? "" : html`<span class="bad small">unverified</span> `}${washy(p.vol, p.raw) ? html`<span class="bad small">wash</span> ` : ""}${p.hk && !/^0x0*$/.test(p.hk) ? html`<span class="tag">hook</span>` : ""}</td></tr>`)}</table></div>
