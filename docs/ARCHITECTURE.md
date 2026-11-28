@@ -421,8 +421,15 @@ Lighthouse with checkpoint sync, ~1.2–1.5 TB, +16–32 GB RAM): it removes the
   then the public one) and passes over a beacon that errors or answers 200 with fewer blobs than asked. Nitro's own
   `secondary-beacon-url` is asked only on an error (blob_client.go, v3.12.2), so alone it would not cover that.
 - *Cost:* Geth is deprioritised (cpu_shares 256) and memory-capped; no port is published (outbound peers only).
-  Estimates to replace with measurements after the first sync: Geth ~0.6 TB + ~1 GB/day and ~8 GB RAM, Lighthouse
-  ~20 GB + ~0.1 TB of columns at today's ~6 blobs/block (0.25 TB at the target of 14, 0.37 TB at the max of 21).
+  Measured on the first sync (2026-11-27 14:35 → at the head 2026-11-28 01:18 UTC, 10 h 43 min, on a 16-core box
+  busy with Nitro and with Geth capped at 1 core, L1_GETH_CPUS): state download 10 h 25 min (2 cores did it ~4x faster
+  while it had them), healing 17 min. Geth 526 GB at the head (state 434 GB, blocks and receipts from the deployment
+  block 148 GB) and ~4.5 GB of RAM at --cache 2048; Lighthouse 81 GB after 11 hours and 4.4–5.9 GB of RAM, checkpoint
+  synced in ~3 minutes. Lighthouse's columns keep growing until its 18-day window is full: still an estimate, ~0.1 TB
+  at ~6 blobs/block (0.25 TB at the target of 14, 0.37 TB at the max of 21). Checked at the head: logs at the
+  deployment block identical to a public archive endpoint, 4 recent slots of blobs byte-identical to the public beacon,
+  a block before the cutoff answers "pruned history unavailable", and a log range past the head is an error, not an
+  empty list, so l1proxy's failover covers the moment our node is a block behind.
 
 ## 9. Milestones
 

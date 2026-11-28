@@ -87,9 +87,10 @@ On macOS, Docker Desktop's VM needs the memory for it (Settings → Resources) a
 
 Nitro reads Ethereum for the batches the sequencer posts: an execution RPC and a beacon API for the blobs. The public
 keyless ones work, but there is only one free beacon that serves blobs. The `l1` profile adds the pair to the same box:
-Geth (history only from the rollup's deployment block, so ~0.6 TB instead of ~1.3) and Lighthouse as a semi-supernode
+Geth (history only from the rollup's deployment block, so ~0.53 TB, measured, instead of ~1.3) and Lighthouse as a semi-supernode
 (since PeerDAS an ordinary beacon node cannot return whole blobs; half custody can, for ~0.1–0.4 TB more depending on
-how many blobs Ethereum carries). Plan ~17–20 GB of RAM for the two. No port is published and no stake is involved.
+how many blobs Ethereum carries). They used ~10 GB of RAM together on the first sync (measured 2026-11-28; the caps are 12 GB each), which took 11 hours
+with Geth held to one core. No port is published and no stake is involved.
 
 ```sh
 # 1. Start the pair. Geth snap-syncs from its peers (hours), Lighthouse starts from a checkpoint (minutes).
