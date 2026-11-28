@@ -90,6 +90,7 @@ services:
       L1_HTTP: ${L1_HTTP:-https://eth.drpc.org|20} # url|rps,… first one up wins; dRPC is keyless and serves old logs (2026-10-30)
       L1_LOCAL: ${L1_LOCAL:-} # http://l1geth:8545 with the l1 profile: asked first while it is at the head (src/chain/l1.ts)
       L1_BEACONS: ${L1_BEACONS:-} # beacon urls in order, ours first; used when Nitro's L1_BEACON is http://l1proxy:8545
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379 # only to publish its state for the API's /health (rh:l1)
 
   nitro:
     profiles: ["node"]

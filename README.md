@@ -105,6 +105,8 @@ docker compose logs -f l1proxy | grep '\[l1\]'      # "our node is at the head: 
 The public endpoints stay in place as the failover: l1proxy uses Geth only while it is within `L1_MAX_BEHIND` blocks of
 them (src/chain/l1.ts), and for blobs it asks `L1_BEACONS` in order, passing over a beacon that errors or answers with
 a blob missing (Nitro's own `secondary-beacon-url` only covers an error).
+l1proxy also writes the pair's state to Redis every 10 s (`rh:l1`: Geth at the head or not, the beacon synced or not, seconds
+since each was last good), so whatever serves your health check can alert when it has been routing around a dead one.
 
 ## Serving it
 

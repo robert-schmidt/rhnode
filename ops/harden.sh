@@ -71,12 +71,20 @@ install -m 644 ops/rhnode-firewall.service /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now rhnode-firewall.service
 
+# Docker gets 5.5 minutes to stop at a shutdown or reboot, not systemd's 90 s: it waits for each container's
+# stop_grace_period, and Nitro's is 5 minutes (it persists its state first; killed, it replays what it had not saved).
+mkdir -p /etc/systemd/system/docker.service.d
+printf '[Service]\nTimeoutStopSec=330\n' > /etc/systemd/system/docker.service.d/10-rhnode-stop.conf
+systemctl daemon-reload
+
 # Optional CPU package power cap (POWER_W watts, both RAPL limits) at every boot, for a small box whose cooler can't
 # hold the firmware's limit: it then sits at Tjmax and throttles, which costs more than the cap does.
 if [ -n "${POWER_W:-}" ]; then
   cat > /etc/systemd/system/rhnode-power.service <<EOF
 [Unit]
 Description=rhnode CPU package power cap (${POWER_W} W)
+# thermald puts the limit back to what it read at its own start, so the cap must be written first (2026-11-27)
+Before=thermald.service
 [Service]
 Type=oneshot
 ExecStart=/bin/sh -c 'echo ${POWER_W}000000 > /sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw'
