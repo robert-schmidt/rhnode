@@ -171,7 +171,7 @@ export async function explorer(req: http.IncomingMessage, res: http.ServerRespon
   const body = withToken(out.body, token);
   res.writeHead(out.status, {
     "content-type": "text/html; charset=utf-8", "content-length": Buffer.byteLength(body), vary: "x-rhx-fill",
-    "cache-control": `${pub ? "public" : "private"}, ${out.ttl >= IMMUTABLE_S ? "max-age=86400, immutable" : `max-age=${Math.min(out.ttl, 60)}`}`, ...SECURITY,
+    "cache-control": `${pub && !token ? "public" : "private"}, ${out.ttl >= IMMUTABLE_S ? "max-age=86400, immutable" : `max-age=${Math.min(out.ttl, 60)}`}`, ...SECURITY,
   });
   res.end(req.method === "HEAD" ? undefined : body);
   return true;
