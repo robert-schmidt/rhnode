@@ -3,6 +3,7 @@
 // Every id reaching a query has passed the regexes in index.ts, and every query takes bound parameters.
 import { rows } from "../ch.ts";
 import { connect, L1 } from "../bus.ts";
+import { nitro } from "../chain/nitro.ts";
 import { cfg } from "../config.ts";
 import { ago, compact, stamp, eth, html, link, REPO, short, sparkline, units, usd, utc, when, type Html } from "./html.ts";
 import { bare, lookup, methods } from "./names.ts";
@@ -581,16 +582,18 @@ export async function l1State(): Promise<L1State> {
   } catch { bus = undefined; return null; }
 }
 
-/** /about: what serves these pages and how far it reaches, from the same cursors /health reads. */
+/** /about: what serves these pages and how far it reaches. From what is there (the watched node, the cursors /health
+ *  reads, the raw tables' TTL), not from this process's settings: the pages may be served from another box than the index. */
 export async function about(): Promise<Page> {
-  const [cur, [tip], l1] = await Promise.all([
+  const [cur, [tip], [ttl], l1] = await Promise.all([
     rows<{ name: string; block: string }>("SELECT name, block FROM ctl_cursors FINAL WHERE name IN ('tip', 'golive', 'walk', 'scan', 'trace')"),
     rows<{ n: string; ts: number }>("SELECT number AS n, toUnixTimestamp(time) AS ts FROM raw_blocks WHERE time > now() - INTERVAL 1 HOUR ORDER BY number DESC LIMIT 1"),
+    rows<{ d: string }>("SELECT extract(engine_full, 'toIntervalDay\\\\((\\\\d+)\\\\)') AS d FROM system.tables WHERE database = currentDatabase() AND name = 'raw_logs'"),
     l1State(),
   ]);
   const at = (n: string) => { const c = cur.find((x) => x.name === n); return c ? Number(c.block) : null; };
   const golive = at("golive") ?? 0, since = (b: number | null) => (b === 0 ? "the chain's first block" : html`block ${link("block", b ?? golive)}`);
-  const own = cfg.profile === "full", g = l1?.geth, b = l1?.beacon;
+  const own = nitro.url !== "", g = l1?.geth, b = l1?.beacon;
   const open = cfg.explorer.open, gated = cfg.explorer.secret !== "";
   return { status: 200, title: "About", body: html`<h1>About this explorer</h1>
 <p>An independent, open-source block explorer for Robinhood Chain (chain id 4663, an Arbitrum Orbit rollup that settles on Ethereum).
@@ -603,7 +606,7 @@ ${tip ? html` Latest block indexed: ${link("block", tip.n)}, ${ago(tip.ts)}.` : 
   : "Public Ethereum endpoints: the node reads the rollup's batches and blobs through them."}</dd>
 <dt>Index</dt><dd>ClickHouse, filled from every block as it arrives: token transfers and balances, pools, prices, trades, contract creations.
 Token transfers and balances are exact from ${since(at("walk") ?? golive)}; every address's transactions are listed from ${since(at("scan") ?? golive)}.
-Logs${cfg.traces === "tip" ? " and call traces" : ""} are kept ${cfg.rawTtlDays} days; what a token or wallet page needs is kept for good.</dd></dl>
+Logs${at("trace") != null ? " and call traces" : ""} are kept ${ttl?.d || cfg.rawTtlDays} days; what a token or wallet page needs is kept for good.</dd></dl>
 <h2>What is open</h2>
 <p>${!gated ? "Everything: no token needed." : html`${open.has("home") ? "The home page with its live feed and charts, and this page, are open to everyone. " : ""}${open.has("cached")
   ? "So is any page somebody opened a moment ago (a copy that is already rendered costs nothing to send). " : ""}Block, transaction, address and token pages read our node and index for each request, so they need a free <a href="/access">access token</a>${cfg.explorer.passes.size ? ", or a visit through a site that links here for its own users" : ""}.`}</p>
