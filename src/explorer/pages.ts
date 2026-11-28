@@ -490,7 +490,7 @@ async function tokenSection(rpc: Rpc, t: string, tok: Token): Promise<Html> {
        ORDER BY sum(balance) DESC LIMIT 20`, { t, z: ZERO }),
     rows<{ pl: string; v: string; q: string; vol: number; raw: number; hk: string; vf: number }>(
       `SELECT n.pool AS pl, toString(p.venue) AS v, n.q AS q, n.nv AS vol, n.rv AS raw, p.hooks AS hk, p.verified AS vf
-       FROM (${NET24}) AS n INNER JOIN (SELECT * FROM pools FINAL PREWHERE pool IN (SELECT pool FROM (${NET24}))) AS p ON p.pool = n.pool
+       FROM (${NET24}) AS n INNER JOIN (SELECT * FROM pools FINAL WHERE pool IN (SELECT pool FROM (${NET24}))) AS p ON p.pool = n.pool
        ORDER BY vol DESC, raw DESC LIMIT 10`, { t: [t] }),
     // PREWHERE on columns fixed per pool, so FINAL merges only these pools, not all 1.34M (WETH, 2026-11-01: 2.6 → 1.1 s
     // and 1.5 → 1.1 s, same rows)
