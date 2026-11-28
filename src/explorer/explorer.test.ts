@@ -107,3 +107,54 @@ test("a page comes as a shell that fills itself in; /live and /hint come as they
     assert.ok(!(await get("/block/nope")).includes('id="fill"')); // the 404 page, at once
   } finally { srv.close(); (cfg.explorer as { secret: string }).secret = was; }
 });
+
+test("guest passes: made with a listed API key, good for ten minutes; the guest cookie is ours and ends with the listing", async () => {
+  const { cfg } = await import("../config.ts"), g = await import("./gate.ts");
+  (cfg.explorer as { secret: string }).secret = "test-secret";
+  cfg.api.keys.set("key-1", "partner"); cfg.api.keys.set("key-2", "other");
+  cfg.explorer.passes.add("partner");
+  const now = 1_800_000_000_000, p = g.pass("partner", "key-1", now);
+  assert.equal(g.passOf(p, now + 599_000), "partner");
+  assert.equal(g.passOf(p, now + 601_000), null); // too old
+  assert.equal(g.passOf(g.pass("partner", "key-2", now), now), null); // another key
+  assert.equal(g.passOf(g.pass("other", "key-2", now), now), null); // a key that is not listed
+  assert.equal(g.passOf(`${p}<x>`, now), null);
+  const c = g.guest("partner", now);
+  assert.equal(g.guestOf(c, now + (g.GUEST_S - 1) * 1000), "partner");
+  assert.equal(g.guestOf(c, now + (g.GUEST_S + 1) * 1000), null);
+  assert.equal(g.guestOf(c.replace("partner", "other"), now), null);
+  cfg.explorer.passes.delete("partner");
+  assert.equal(g.guestOf(c, now), null);
+  assert.equal(g.passOf(p, now), null);
+  cfg.api.keys.delete("key-1"); cfg.api.keys.delete("key-2");
+});
+
+test("a gated explorer: the home page is open with EXPLORER_OPEN=home, a pass makes a guest, a cached page is open with =cached", async () => {
+  const http = await import("node:http"), { cfg } = await import("../config.ts"), g = await import("./gate.ts"), was = cfg.explorer.secret;
+  (cfg.explorer as { secret: string }).secret = "test-secret";
+  cfg.api.keys.set("key-1", "partner"); cfg.explorer.passes.add("partner");
+  const srv = http.createServer((req, res) => void explorer(req, res, new URL(req.url!, "http://x"), null as never)).listen(0);
+  const port = (srv.address() as { port: number }).port;
+  const get = (p: string, headers: Record<string, string> = {}) => fetch(`http://127.0.0.1:${port}${p}`, { redirect: "manual", headers });
+  try {
+    assert.equal((await get("/")).headers.get("location"), "/access"); // nothing is open yet
+    cfg.explorer.open.add("home");
+    assert.equal((await get("/")).status, 200);
+    assert.equal((await get("/block/5")).headers.get("location"), "/access");
+    const bad = await get("/block/5?pass=partner.1.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    assert.ok(bad.status === 303 && bad.headers.get("location") === "/block/5" && !bad.headers.get("set-cookie"));
+    const ok = await get(`/block/5?pass=${g.pass("partner", "key-1")}`), cookie = (ok.headers.get("set-cookie") ?? "").split(";")[0];
+    assert.ok(ok.status === 303 && ok.headers.get("location") === "/block/5" && cookie.startsWith("rhg=partner."));
+    const page = await get("/block/5", { cookie });
+    assert.ok(page.status === 200 && !(await page.text()).includes("access token")); // a guest has no token to show
+    // a page somebody rendered (here the 404 page, which needs no node) is open while it is cached, once =cached says so
+    assert.equal((await get("/block/nope", { cookie })).status, 404);
+    assert.equal((await get("/block/nope")).headers.get("location"), "/access");
+    cfg.explorer.open.add("cached");
+    assert.equal((await get("/block/nope")).status, 404);
+    assert.equal((await get("/tx/0x" + "ab".repeat(32))).headers.get("location"), "/access"); // not rendered: still gated
+  } finally {
+    srv.close(); (cfg.explorer as { secret: string }).secret = was;
+    cfg.explorer.open.clear(); cfg.explorer.passes.clear(); cfg.api.keys.delete("key-1");
+  }
+});

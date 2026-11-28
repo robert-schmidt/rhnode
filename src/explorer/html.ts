@@ -43,6 +43,8 @@ export function html(strings: TemplateStringsArray, ...values: unknown[]): Html 
 }
 
 export const REPO = "https://github.com/robert-schmidt/rhnode";
+/** What the footer says about the deployment; index.ts keeps it current (l1: our own L1 node is serving, from l1proxy's state). */
+export const site = { l1: false };
 
 export function page(title: string, body: Html, opts: { q?: string; refresh?: number; live?: boolean } = {}): string {
   const refresh = opts.refresh ? html`<meta http-equiv="refresh" content="${opts.refresh}">` : "";
@@ -53,9 +55,9 @@ export function page(title: string, body: Html, opts: { q?: string; refresh?: nu
 <body><header><div class="bar"><a class="brand" href="/">${LOGO ? html`<img src="${LOGO.path}" alt="" width="28" height="28">` : ""}Robinhood <span>Chain</span> Explorer</a>
 <form action="/search" method="get" role="search"><input name="q" value="${opts.q ?? ""}" maxlength="100" placeholder="Block, tx hash, address or token" aria-label="Search" autocomplete="off" enterkeyhint="search"><button>Search</button></form></div></header>
 <main>${body}</main>
-<footer>Robinhood Chain (4663), read from our own node and ClickHouse index. An independent explorer, not affiliated with Robinhood.
+<footer>Robinhood Chain (4663), read from our own node${site.l1 ? " (which follows Ethereum through our own L1 node)" : ""} and ClickHouse index. An independent explorer, not affiliated with Robinhood.
 ${cfg.explorer.credit ? html`<a href="${cfg.explorer.credit.url}" rel="noopener">${cfg.explorer.credit.text}</a> · ` : ""}Open source:
-<a href="${REPO}" rel="noopener">${REPO.replace("https://", "")}</a> · <a href="/access">access</a> · <a href="/health">status</a><!--rhx--></footer>
+<a href="${REPO}" rel="noopener">${REPO.replace("https://", "")}</a> · <a href="/about">about</a> · <a href="/access">access</a> · <a href="/health">status</a><!--rhx--></footer>
 </body></html>`.s;
 }
 

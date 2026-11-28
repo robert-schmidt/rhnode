@@ -6,6 +6,8 @@
 // account, a typed login wouldn't. The token is shown only to the browser that holds the code's cookie, never posted on
 // GitHub, so a code copied from a public issue is useless.
 // By hand: `node src/explorer/gate.ts mint <login>` (with EXPLORER_SECRET in the env).
+// Not everything needs a token: EXPLORER_OPEN opens the home page and cached pages (index.ts), and a site with an API key
+// can bring its own visitors in as guests (passes, below).
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { cfg } from "../config.ts";
 import { REPO } from "./html.ts";
@@ -24,6 +26,31 @@ export function verify(token: string | undefined): string | null {
   const m = (token ?? "").trim().match(/^([a-z0-9-]{1,39})\.(\d{1,12})\.([A-Za-z0-9_-]{32})$/);
   if (!m || !same(mac(`${m[1]}.${m[2]}`), m[3]) || cfg.explorer.revoked.has(m[1])) return null;
   return m[1];
+}
+
+// Guest passes (EXPLORER_PASSES=name[,name], names of API_KEYS): a site that holds one of those API keys sends its own
+// visitors here with ?pass=<name>.<unix seconds>.<mac>, mac = the first 32 base64url characters of
+// HMAC-SHA256(its API key, "explorer-pass:<name>.<unix seconds>"), made when the visitor clicks (it is good for PASS_S
+// either side of its time). The visitor is sent on to the address without the pass, with a guest cookie for GUEST_S: no
+// GitHub account, no token to keep. Nothing is stored and no new secret is shared: taking the name out of
+// EXPLORER_PASSES (or changing its API key) ends its passes and its guests.
+const PASS_S = 600;
+export const GUEST_S = 30 * 86_400;
+const PASS = /^([a-z0-9_-]{1,32})\.(\d{1,12})\.([A-Za-z0-9_-]{32})$/;
+const passMac = (key: string, body: string) => createHmac("sha256", key).update(`explorer-pass:${body}`).digest("base64url").slice(0, 32);
+const keyOf = (name: string) => (cfg.explorer.passes.has(name) ? [...cfg.api.keys].find(([, n]) => n === name)?.[0] : undefined);
+/** What the linking site computes (here for the test and as the reference). */
+export const pass = (name: string, key: string, now = Date.now()) => { const b = `${name}.${Math.floor(now / 1000)}`; return `${b}.${passMac(key, b)}`; };
+/** The name a pass was made under, or null (unknown name, wrong mac, older or newer than PASS_S). */
+export function passOf(p: string | null | undefined, now = Date.now()): string | null {
+  const m = (p ?? "").match(PASS), key = m && keyOf(m[1]);
+  return m && key && same(passMac(key, `${m[1]}.${m[2]}`), m[3]) && Math.abs(now / 1000 - Number(m[2])) <= PASS_S ? m[1] : null;
+}
+/** The guest cookie: `<name>.<expires>.<mac>` under our own secret. */
+export const guest = (name: string, now = Date.now()) => { const b = `${name}.${Math.floor(now / 1000) + GUEST_S}`; return `${b}.${mac(`guest:${b}`)}`; };
+export function guestOf(c: string | undefined, now = Date.now()): string | null {
+  const m = (c ?? "").match(PASS);
+  return m && cfg.explorer.passes.has(m[1]) && same(mac(`guest:${m[1]}.${m[2]}`), m[3]) && Number(m[2]) > now / 1000 ? m[1] : null;
 }
 
 export const CODE_PREFIX = "rhnode-access-";

@@ -1,7 +1,8 @@
 # rhnode: a self-hosted Robinhood Chain node and indexer
 
 Run your own **Robinhood Chain** (chain id 4663, an Arbitrum Orbit L2) **node and indexer** on one box: an **Arbitrum Nitro**
-node, ClickHouse and a TypeScript ingest in one `docker compose` stack. It follows the chain tip (from your node, or free
+node (and, if you want, the **Ethereum L1 node** it reads: Geth + Lighthouse), ClickHouse and a TypeScript ingest in one
+`docker compose` stack. It follows the chain tip (from your node, or free
 public RPC endpoints without one), decodes everything into ClickHouse, and derives the facts trading apps usually buy from
 Alchemy or Blockscout: exact token balances and holders, every ERC-20 transfer back to genesis, pools, a price for every
 swap, 1-minute candles, and per-wallet trades with PnL inputs. It backs an Ethereum JSON-RPC, WebSocket and
@@ -18,14 +19,15 @@ No API keys, no paid providers. Runs on a 32 GB mini PC (measured: ~100 Mgas/s c
 | M2 projector: balances/holders (`agg_balances`, `serve_tokens`), pool identities, prices (two-hop through WETH/stables) + 1m candles, wallet trades | ✅ |
 | Token promotion: a token older than go-live gets its whole history once, on first request (`src/promoter`) | ✅ |
 | Tip traces: every call frame of every tx, taken at the tip on your own node (`TRACES=tip`), kept 14 days for the stream and tx trace lookups | ✅ |
-| History pass: every block from go-live back to genesis on your own node, read once and decoded by the ingest decoder (`HISTORY=1`); kept forever: ERC-20 transfers and balances, swaps, launches, pools, Relay fills, every wallet's txs and ETH transfers | running since 2026-10-31 |
+| History pass: every block from go-live back to genesis on your own node, read once and decoded by the ingest decoder (`HISTORY=1`); kept forever: ERC-20 transfers and balances, swaps, launches, pools, Relay fills, every wallet's txs and ETH transfers | ✅ reached genesis 2026-11-05 |
 | Launchpad discovery from the chain (no list): contract creations, each token's first minter, curve and graduation pool, ETH and quote tokens paid out of curves | ✅ |
-| Prices, 1m candles and wallet trades before go-live, derived from what the history pass keeps (no further node reads) | after the history pass reaches genesis |
+| Prices, 1m candles and wallet trades before go-live, derived from what the history pass keeps (no further node reads) | partly: 1-minute candles back to 2026-09-01 (checked 2026-11-28); older ones not derived yet |
 | M3 API: `/rpc`, `/ws`, Blockscout-compatible `/api`, API keys (a separate service since 2026-10-30) | ✅ |
 | M4 `/v1/stream` with resume (`resume_from`, replayed from the node), watchlists of wallets and tokens | ✅ (in the API service) |
 | M5 `/v1` insights REST: token cards, holders, early buyers, pools and risk, launchpads, token origins, new contracts, wallet first txs, candles | ✅ (in the API service) |
 | M6 own Nitro node (`--profile node`), snapshot seeding, L1 proxy, self-heal + CI-gated deploys | ✅ synced, ~1 block behind the sequencer (measured 2026-10-31) |
-| Explorer (`src/explorer`): blocks, txs, addresses, tokens, live home feed | ✅ |
+| Own Ethereum L1 node (`--profile l1`): Geth + Lighthouse (semi-supernode) answer Nitro's execution reads and blobs through l1proxy; the public endpoints stay as the failover; reachable only inside the stack | ✅ synced 2026-11-28 |
+| Explorer (`src/explorer`): blocks, txs, addresses, tokens, live home feed and charts, `/about` (what serves it, and how far it reaches). Optional access tokens, with the home page open (`EXPLORER_OPEN`) and guest passes for a site that holds an API key (`EXPLORER_PASSES`) | ✅ |
 | Nightly partial backups with rotation and a checked restore (`ops/backup.sh`, `ops/restore.sh`) | ✅ |
 
 Design and reasoning: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
@@ -90,7 +92,8 @@ keyless ones work, but there is only one free beacon that serves blobs. The `l1`
 Geth (history only from the rollup's deployment block, so ~0.53 TB, measured, instead of ~1.3) and Lighthouse as a semi-supernode
 (since PeerDAS an ordinary beacon node cannot return whole blobs; half custody can, for ~0.1–0.4 TB more depending on
 how many blobs Ethereum carries). They used ~10 GB of RAM together on the first sync (measured 2026-11-28; the caps are 12 GB each), which took 11 hours
-with Geth held to one core. No port is published and no stake is involved.
+with Geth held to one core. No stake is involved, and the pair serves this stack only: no port is published, so its RPC
+and beacon API answer inside the compose network alone (Nitro, through l1proxy); it only dials out to Ethereum peers.
 
 ```sh
 # 1. Start the pair. Geth snap-syncs from its peers (hours), Lighthouse starts from a checkpoint (minutes).

@@ -123,5 +123,5 @@ export function render(range: Range, step: number, b: Bucket[]): Html {
   ];
   return html`<section id="chain"><h2>Chain over time</h2>${nav}
 <div class="charts">${series.map((s) => plot(s, b, step))}</div>
-<p class="muted small">From our node and index, ${step >= DAY ? "per day" : "per hour"} (UTC); the last point is still filling. Before go-live (Oct 29), senders and failures fill in as our background passes read each block's receipts.</p></section>`;
+<p class="muted small">From our node and index, ${step >= DAY ? "per day" : "per hour"} (UTC); the last point is still filling. Senders and failures need every transaction of the ${per(step)}: where our history holds fewer (the chain's first weeks), those two charts start later.</p></section>`;
 }

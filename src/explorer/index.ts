@@ -3,10 +3,10 @@
 // block or tx for a day, live pages for seconds) and concurrent misses for one page share one render. Each client IP
 // gets a token bucket for cache misses only, so a cached page costs nothing; nginx limits raw request rates in front.
 import type http from "node:http";
-import { CSS, CSS_PATH, FAVICON, html, JS, JS_PATH, LOGO, page, REPO, withToken, type Html } from "./html.ts";
-import { challenge, claim, CODE_PREFIX, codeOf, gated, mint, REPO_NAME, verify } from "./gate.ts";
+import { CSS, CSS_PATH, FAVICON, html, JS, JS_PATH, LOGO, page, REPO, site, withToken, type Html } from "./html.ts";
+import { challenge, claim, CODE_PREFIX, codeOf, gated, guest, GUEST_S, guestOf, mint, passOf, REPO_NAME, verify } from "./gate.ts";
 import { cfg } from "../config.ts";
-import { address, block, hint, home, live, notFound, search, tx, type Page, type Rpc } from "./pages.ts";
+import { about, address, block, early, hint, home, l1State, live, notFound, search, tx, type Page, type Rpc } from "./pages.ts";
 import { chainCharts, RANGES, type Range } from "./charts.ts";
 
 const SECURITY = {
@@ -49,6 +49,9 @@ export function route(path: string, qs: URLSearchParams): Route {
   }
   m = path.match(/^\/hint\/(0x[0-9a-f]{40})$/);
   if (m) return { key: path, ttl: 60, run: (rpc) => hint(rpc, m![1]) };
+  m = path.match(/^\/early\/(0x[0-9a-f]{40})$/); // a token page's early buyers, for live.js (data-frag)
+  if (m) return { key: path, ttl: 60, run: (rpc) => early(rpc, m![1]) };
+  if (path === "/about") return { key: "/about", ttl: 15, run: () => about() };
   if (path === "/search") {
     const q = (qs.get("q") ?? "").trim().slice(0, 100);
     return { key: `/search?q=${q}`, ttl: 60, q, run: (rpc) => search(rpc, q) };
@@ -62,6 +65,14 @@ const inflight = new Map<string, Promise<Out>>();
 const MAX_PAGES = 5000, IMMUTABLE_S = 86400;
 const buckets = new Map<string, { tokens: number; at: number }>();
 const RATE = 3, BURST = 30; // cache misses per IP per second, and the burst
+/** EXPLORER_OPEN=home: these keys need no token. Their cost does not grow with the visitors: the feed is rendered at most
+ *  once a second, the network numbers every 15 s, the charts every 5 minutes, whoever asks. */
+const HOME = /^\/(\?range=|live$|charts\?|about$)/;
+/** Served as they are (no shell): what live.js fetches into a page. */
+const FRAGMENT = /^\/(live$|hint\/|charts\?|early\/)/;
+// the footer's line about our own L1 node follows l1proxy's state
+const l1 = () => void l1State().then((s) => { site.l1 = !!(s?.geth?.on || s?.beacon?.on); }, () => {});
+l1(); setInterval(l1, 60_000).unref();
 
 function allow(ip: string): boolean {
   const now = Date.now(), b = buckets.get(ip) ?? { tokens: BURST, at: now };
@@ -111,24 +122,36 @@ export async function explorer(req: http.IncomingMessage, res: http.ServerRespon
   if (/^\/access(\/claim|\/token)?$/.test(url.pathname)) { await access(req, res, url); return true; }
   const full = url.searchParams.has("full"); // without JavaScript: the whole page at once (the shell's <noscript> sends here)
   url.searchParams.delete("full");
+  const pass = url.searchParams.get("pass"); // a guest pass from a site that links here for its visitors (gate.ts)
+  url.searchParams.delete("pass");
   const r = route(url.pathname, url.searchParams);
   if (!r) return false;
   if (req.method !== "GET" && req.method !== "HEAD") { res.writeHead(405, { allow: "GET, HEAD" }); res.end(); return true; }
+  if (pass !== null) { // good or not, on to the address without it: a pass never stays in the address bar or in a cache key
+    const name = gated() ? passOf(pass) : null;
+    res.writeHead(303, { location: url.pathname + url.search, "cache-control": "no-store", ...(name ? { "set-cookie": cookie("rhg", guest(name), GUEST_S) } : {}), ...SECURITY });
+    res.end(); return true;
+  }
   if ("redirect" in r) { res.writeHead(301, { location: r.redirect, ...SECURITY }); res.end(); return true; }
-  if (gated() && !verify(cookies(req).rhx)) { res.writeHead(303, { location: "/access", "cache-control": "no-store", ...SECURITY }); res.end(); return true; }
+  const c = gated() ? cookies(req) : {}, token = verify(c.rhx) ? c.rhx : null; // the visitor's own token, for the footer
+  const hit = ((h) => (h && h.until > Date.now() ? h : undefined))(cache.get(r.key));
+  const pub = !gated() || (cfg.explorer.open.has("home") && HOME.test(r.key));
+  // In without a token: an open page, a guest, or (EXPLORER_OPEN=cached) a page whose rendered copy is still cached.
+  if (!pub && !token && !guestOf(c.rhg) && !(cfg.explorer.open.has("cached") && hit)) {
+    res.writeHead(303, { location: "/access", "cache-control": "no-store", ...SECURITY }); res.end(); return true;
+  }
   // Pages render first and fill in after: the shell goes out at once, live.js asks the same URL again with x-rhx-fill and
-  // swaps its <main> in. The fragments live.js asks (/live, /hint, /charts) and error pages are served as they are.
-  if (!full && req.headers["x-rhx-fill"] !== "1" && r.key !== "/404" && r.key !== "/live" && !r.key.startsWith("/hint/") && !r.key.startsWith("/charts?")) {
+  // swaps its <main> in. Fragments, error pages and a page that is already cached are served as they are.
+  if (!hit && !full && req.headers["x-rhx-fill"] !== "1" && r.key !== "/404" && !FRAGMENT.test(r.key)) {
     const src = url.pathname + url.search, nojs = `${src}${url.search ? "&" : "?"}full=1`;
     send(res, 200, "Loading", html`<div id="fill" data-src="${src}"><p class="muted">Loading…</p></div>
 <noscript><meta http-equiv="refresh" content="0;url=${nojs}"><p><a href="${nojs}">Open this page</a> (without JavaScript it loads in one go).</p></noscript>`,
-      [], gated() ? cookies(req).rhx : null);
+      [], token);
     return true;
   }
 
   let out: Out | undefined;
-  const hit = cache.get(r.key);
-  if (hit && hit.until > Date.now()) { cache.delete(r.key); cache.set(r.key, hit); out = hit.out; }
+  if (hit) { cache.delete(r.key); cache.set(r.key, hit); out = hit.out; }
   else {
     let p = inflight.get(r.key);
     if (!p) {
@@ -145,10 +168,10 @@ export async function explorer(req: http.IncomingMessage, res: http.ServerRespon
     }
   }
   if (out.redirect) { res.writeHead(302, { location: out.redirect, "cache-control": "no-store", ...SECURITY }); res.end(); return true; }
-  const body = withToken(out.body, gated() ? cookies(req).rhx : null); // verified above
+  const body = withToken(out.body, token);
   res.writeHead(out.status, {
     "content-type": "text/html; charset=utf-8", "content-length": Buffer.byteLength(body), vary: "x-rhx-fill",
-    "cache-control": `${gated() ? "private" : "public"}, ${out.ttl >= IMMUTABLE_S ? "max-age=86400, immutable" : `max-age=${Math.min(out.ttl, 60)}`}`, ...SECURITY,
+    "cache-control": `${pub ? "public" : "private"}, ${out.ttl >= IMMUTABLE_S ? "max-age=86400, immutable" : `max-age=${Math.min(out.ttl, 60)}`}`, ...SECURITY,
   });
   res.end(req.method === "HEAD" ? undefined : body);
   return true;
@@ -181,7 +204,7 @@ ${o.token ? html`<div class="note"><p class="ok">Welcome, @${o.login}: this brow
 <p>Your token, for other browsers and devices. Keep it private: it is tied to your GitHub account.</p>
 <p><span class="mono wrap token">${o.token}</span> <a href="#" data-copy="${o.token}">copy</a></p><p><a href="/">Open the explorer →</a></p></div>`
     : o.login ? html`<p class="ok">This browser has access (@${o.login}). <a href="/">Open the explorer →</a></p>` : ""}
-<p>The explorer is free: Robinhood Chain read straight from our own node and index. Access tokens keep it fast for everyone.</p>
+<p>The explorer is free: Robinhood Chain read straight from our own node and index. Access tokens keep it fast for everyone.${cfg.explorer.open.has("home") ? html` The <a href="/">home page</a> with its live feed and charts, and <a href="/about">what runs it</a>, are open without one.` : ""}</p>
 ${o.login || o.token ? "" : html`<p class="muted small">Why sign in? It costs nothing but two clicks${cfg.explorer.requireStar ? " (a star and an issue)" : ""}. ${cfg.explorer.requireStar ? "Stars help this open-source project get noticed, and keeping" : "Keeping"} the explorer behind a light gate rather than fully public keeps it fast for everyone who uses it.</p>`}
 <h2>Get a token</h2>
 <ol class="steps">

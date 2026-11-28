@@ -80,6 +80,11 @@ export const cfg = {
     credit: ((c) => (c.length === 2 && /^https:\/\/[^\s"<>]+$/.test(c[1]) ? { text: c[0], url: c[1] } : null))((env.EXPLORER_CREDIT ?? "").split("|")),
     /** Optional: a GitHub token (no scopes) lifts the keyless 60 requests/h. Never logged. */
     githubToken: env.GITHUB_TOKEN ?? "",
+    /** On a gated explorer, what needs no token: `home` (the home page, its live feed and charts, /about) and/or
+     *  `cached` (any page while a rendered copy is still in the cache: sending it costs nothing). Empty: all gated. */
+    open: new Set((env.EXPLORER_OPEN ?? "").split(",").map((x) => x.trim()).filter(Boolean)),
+    /** Guest passes (src/explorer/gate.ts): names of API_KEYS whose holder may send its own visitors in without a token. */
+    passes: new Set((env.EXPLORER_PASSES ?? "").split(",").map((x) => x.trim()).filter(Boolean)),
     /** GitHub logins whose tokens no longer work. */
     revoked: new Set((env.EXPLORER_REVOKED ?? "").toLowerCase().split(",").map((x) => x.trim()).filter(Boolean)),
   },

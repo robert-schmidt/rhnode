@@ -199,6 +199,13 @@ const feed = () => {
       return;
     }
   }
+  // parts a page leaves for after itself (data-frag: a token's early buyers): fetched once, put in its place
+  for (const el of document.querySelectorAll("[data-frag]")) {
+    fetch(el.dataset.frag, { credentials: "same-origin" }).then(async (r) => {
+      const doc = r.ok && !r.redirected && new DOMParser().parseFromString(await r.text(), "text/html");
+      el.replaceWith(...(doc ? [...doc.body.childNodes].map((n) => document.importNode(n, true)) : []));
+    }).catch(() => el.remove());
+  }
   charts();
   feed();
 })();

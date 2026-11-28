@@ -2,7 +2,9 @@
 // JSON-RPC); lists, tokens, pools and prices from ClickHouse (14 days raw, kept_* and agg_* forever).
 // Every id reaching a query has passed the regexes in index.ts, and every query takes bound parameters.
 import { rows } from "../ch.ts";
-import { ago, compact, stamp, eth, html, link, short, sparkline, units, usd, utc, when, type Html } from "./html.ts";
+import { connect, L1 } from "../bus.ts";
+import { cfg } from "../config.ts";
+import { ago, compact, stamp, eth, html, link, REPO, short, sparkline, units, usd, utc, when, type Html } from "./html.ts";
 import { bare, lookup, methods } from "./names.ts";
 import { requested } from "../watch.ts";
 import { chainCharts, type Range } from "./charts.ts";
@@ -483,7 +485,7 @@ const EARLY_BLOCKS = 300; // ~31 s at 104 ms blocks
 const QUOTES: Record<string, string> = { [USDG]: "USDG", [WETH]: "WETH", [NATIVE_ETH]: "ETH" };
 
 async function tokenSection(rpc: Rpc, t: string, tok: Token): Promise<Html> {
-  const [card, holders, pools, own, early] = await Promise.all([
+  const [card, holders, pools, own] = await Promise.all([
     cards(upOf(rpc), [t]).then((m) => (m.get(t) ?? null) as View | null),
     rows<{ holder: string; bal: string }>(
       `SELECT holder, toString(sum(balance)) AS bal FROM agg_balances WHERE token = {t:String} AND holder != {z:String} GROUP BY holder HAVING sum(balance) > 0
@@ -495,10 +497,9 @@ async function tokenSection(rpc: Rpc, t: string, tok: Token): Promise<Html> {
     // PREWHERE on columns fixed per pool, so FINAL merges only these pools, not all 1.34M (WETH, 2026-11-01: 2.6 → 1.1 s
     // and 1.5 → 1.1 s, same rows)
     rows<{ pool: string; hooks: string }>("SELECT pool, hooks FROM pools FINAL PREWHERE token0 = {t:String} OR token1 = {t:String}", { t }),
-    earlyBuyers(upOf(rpc), t, EARLY_BLOCKS, 20).then((r) => (r.status === 200 ? r.body as Early : null)).catch(() => null),
   ]);
   const mp = card?.main_pool ?? null, d = card?.h24;
-  const lab = await labelsOf([...holders.map((h) => h.holder), ...(early?.buyers ?? []).flatMap((b) => [b.wallet, b.funding?.funder ?? ""]).filter(Boolean)]);
+  const lab = await labelsOf(holders.map((h) => h.holder));
   const chartPool = mp?.pool ?? pools.find((p) => p.vf === 1)?.pl;
   const chart = chartPool ? await rows<{ h: number; c: number }>(
     `SELECT toUnixTimestamp(toStartOfHour(m)) AS h, argMax(cu, m) AS c FROM (
@@ -539,10 +540,19 @@ ${pools.length ? html`<h3>Pools (24 h)</h3><div class="tw"><table><tr><th>Pool</
 ${pools.map((p) => html`<tr><td class="mono">${short(p.pl)}</td><td>${p.v}</td><td>${quote(p.q)}</td><td class="num">${usd(p.vol)}</td><td class="num muted">${usd(p.raw)}</td>
 <td>${p.pl === mp?.pool ? html`<span class="tag">main</span> ` : ""}${p.vf ? "" : html`<span class="bad small">unverified</span> `}${washy(p.vol, p.raw) ? html`<span class="bad small">wash</span> ` : ""}${p.hk && !/^0x0*$/.test(p.hk) ? html`<span class="tag">hook</span>` : ""}</td></tr>`)}</table></div>
 <p class="muted small">Volume is net: a transaction's buys and sells in one pool cancel, so round trips (wash trading) count for nothing; Gross counts every swap. Sell-side liquidity is the ETH or USDG a seller can receive from the main pool within ×/÷10,000 of the price.</p>` : ""}
-${early?.buyers.length ? earlyTable(early, lab) : ""}
+<div data-frag="/early/${t}"><h3>Early buyers</h3><p class="muted">Loading…</p></div>
 ${holders.length ? html`<h3>Top holders</h3><div class="tw"><table><tr><th>Holder</th><th></th><th>Balance</th><th>Share</th></tr>
 ${holders.map((h) => html`<tr><td>${link("address", h.holder)}</td><td>${what(h.holder)}</td><td>${units(h.bal, tok.decimals, 2)}</td><td>${supply > 0n ? `${(Number((BigInt(h.bal) * 10000n) / supply) / 100).toFixed(2)}%` : ""}</td></tr>`)}</table></div>
 <p class="muted small">The top 10 share leaves out pools, lockers, burn addresses and other protocol contracts.</p>` : ""}`;
+}
+
+/** /early/{token}: the token page's early buyers alone. They took 3.6-4.7 s of a 4.7 s token page (a node read per
+ *  wallet and per old tx; 2026-11-28), so the page goes out without them and live.js puts them in (data-frag).
+ *  ponytail: without JavaScript the table is not shown; link the fragment in a <noscript> if someone asks. */
+export async function early(rpc: Rpc, t: string): Promise<Page> {
+  const e = await earlyBuyers(upOf(rpc), t, EARLY_BLOCKS, 20).then((r) => (r.status === 200 ? r.body as Early : null)).catch(() => null);
+  const lab = e?.buyers.length ? await labelsOf(e.buyers.flatMap((b) => [b.wallet, b.funding?.funder ?? ""]).filter(Boolean)) : new Map<string, Label>();
+  return { status: 200, title: "", fragment: true, body: e?.buyers.length ? earlyTable(e, lab) : html`` };
 }
 
 function earlyTable(e: Early, lab: Map<string, Label>): Html {
@@ -557,6 +567,47 @@ function earlyTable(e: Early, lab: Map<string, Label>): Html {
 ${e.buyers.map((b) => html`<tr><td>${link("tx", b.tx_hash, String(b.rank))}</td><td>${link("address", b.wallet)}${flag(lab.get(b.wallet))}${b.wallet === e.deployer ? html` <span class="bad small">deployer</span>` : ""}</td><td>${b.via}</td>
 <td class="num">${money(b.usd_in)}</td><td class="num">${b.pct == null ? "" : `${b.pct.toFixed(2)}%`}</td><td>${now(b)}</td><td>${fund(b)}</td><td>${tags(b)}</td></tr>`)}</table></div>
 <p class="muted small">Wallets that received the token and kept a net positive amount in the window, curve and pool buys alike; pools, curves, protocol contracts and ${e.skipped} other market addresses aren't buyers. Same-number tags mark wallets that bought in one transaction, with one signer, or in one block. "Moved out" sent tokens away without selling (a side wallet, often).</p>`;
+}
+
+// --- about ---
+
+type L1State = { geth?: { on: boolean; behind: number | null; offS: number }; beacon?: { on: boolean; offS: number } } | null;
+let bus: ReturnType<typeof connect> | undefined;
+/** Our own L1 pair's state as l1proxy publishes it (Redis rh:l1, src/l1proxy.ts); null without one (or without Redis). */
+export async function l1State(): Promise<L1State> {
+  try {
+    bus ??= connect();
+    return JSON.parse((await (await bus)?.get(L1)) ?? "null") as L1State;
+  } catch { bus = undefined; return null; }
+}
+
+/** /about: what serves these pages and how far it reaches, from the same cursors /health reads. */
+export async function about(): Promise<Page> {
+  const [cur, [tip], l1] = await Promise.all([
+    rows<{ name: string; block: string }>("SELECT name, block FROM ctl_cursors FINAL WHERE name IN ('tip', 'golive', 'walk', 'scan', 'trace')"),
+    rows<{ n: string; ts: number }>("SELECT number AS n, toUnixTimestamp(time) AS ts FROM raw_blocks WHERE time > now() - INTERVAL 1 HOUR ORDER BY number DESC LIMIT 1"),
+    l1State(),
+  ]);
+  const at = (n: string) => { const c = cur.find((x) => x.name === n); return c ? Number(c.block) : null; };
+  const golive = at("golive") ?? 0, since = (b: number | null) => (b === 0 ? "the chain's first block" : html`block ${link("block", b ?? golive)}`);
+  const own = cfg.profile === "full", g = l1?.geth, b = l1?.beacon;
+  const open = cfg.explorer.open, gated = cfg.explorer.secret !== "";
+  return { status: 200, title: "About", body: html`<h1>About this explorer</h1>
+<p>An independent, open-source block explorer for Robinhood Chain (chain id 4663, an Arbitrum Orbit rollup that settles on Ethereum).
+${own ? "Every page is read from machines we run ourselves: no third-party RPC or explorer API is behind it." : "Its index is our own; blocks come from public RPC endpoints."}</p>
+<h2>Where the data comes from</h2>
+<dl><dt>Robinhood Chain</dt><dd>${own ? "Our own Arbitrum Nitro node: blocks, transactions and receipts are read straight from it, back to the first block." : "Public RPC endpoints."}
+${tip ? html` Latest block indexed: ${link("block", tip.n)}, ${ago(tip.ts)}.` : ""}</dd>
+<dt>Ethereum (L1)</dt><dd>${g || b ? html`Our own Ethereum node: ${g ? "Geth for execution" : ""}${g && b ? " and " : ""}${b ? "Lighthouse for consensus and blobs" : ""}. Our Robinhood Chain node reads the rollup's batches from it; public endpoints are only the fallback.
+<span class="muted small">Now: ${g ? (g.on ? "Geth at the head" : `Geth ${g.behind == null ? "not answering" : `${g.behind} blocks behind`} (the fallback answers meanwhile)`) : ""}${g && b ? ", " : ""}${b ? (b.on ? "Lighthouse synced" : "Lighthouse not synced (the fallback answers meanwhile)") : ""}.</span>`
+  : "Public Ethereum endpoints: the node reads the rollup's batches and blobs through them."}</dd>
+<dt>Index</dt><dd>ClickHouse, filled from every block as it arrives: token transfers and balances, pools, prices, trades, contract creations.
+Token transfers and balances are exact from ${since(at("walk") ?? golive)}; every address's transactions are listed from ${since(at("scan") ?? golive)}.
+Logs${cfg.traces === "tip" ? " and call traces" : ""} are kept ${cfg.rawTtlDays} days; what a token or wallet page needs is kept for good.</dd></dl>
+<h2>What is open</h2>
+<p>${!gated ? "Everything: no token needed." : html`${open.has("home") ? "The home page with its live feed and charts, and this page, are open to everyone. " : ""}${open.has("cached")
+  ? "So is any page somebody opened a moment ago (a copy that is already rendered costs nothing to send). " : ""}Block, transaction, address and token pages read our node and index for each request, so they need a free <a href="/access">access token</a>${cfg.explorer.passes.size ? ", or a visit through a site that links here for its own users" : ""}.`}</p>
+<p class="muted small">The same facts as JSON: <a href="/health">/health</a>. Source: <a href="${REPO}" rel="noopener">${REPO.replace("https://", "")}</a>.</p>` };
 }
 
 // --- search ---
