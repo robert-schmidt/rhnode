@@ -53,3 +53,11 @@ test("graduationOf: the tx that empties the curve into a pool (v4: the PoolManag
   // still trading: none
   assert.equal(graduationOf(CURVE, flows.slice(0, 2), txs, pools), null);
 });
+
+test("curveAt: a curve's found time is set once and kept by every later look that finds the same curve", async () => {
+  const { curveAt } = await import("./discovery.ts");
+  assert.equal(curveAt("", "", 0, 9), 0); // no curve
+  assert.equal(curveAt("0xc", "", 0, 9), 9); // found now: payouts() reads its history
+  assert.equal(curveAt("0xc", "0xc", 5, 9), 5); // looked at again: not new
+  assert.equal(curveAt("0xd", "0xc", 5, 9), 9); // another curve than before: new
+});

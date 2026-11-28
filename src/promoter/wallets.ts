@@ -40,7 +40,13 @@ export async function indexWallets(ws: string[]): Promise<State[]> {
       // A busy wallet's txs touch most of raw_txs' granules: the copy reads ~50M rows (~100 s under load, 2026-11-12). At the
       // default client's 60 s it timed out, the batch's states were never saved, and the whole batch was copied again
       // (one wallet 13 times in an hour). Now the slow lane (600 s) and each wallet's state saved as soon as it's copied.
-      await command(`INSERT INTO kept_txs SELECT * REPLACE (bitOr(keep, ${KEEP.WATCH_WALLET}) AS keep) FROM raw_txs WHERE ${TOUCH}`, { w });
+      // The txs are found through idx_wallet_txs (by wallet), then read from raw_txs by its own key: filtering raw_txs
+      // by from/to/created read ~2.3M rows for every wallet, its bloom filters' false positives, whatever the wallet
+      // had (16,395 wallets in 12 h, 2.8 CPU-hours; one with 80 txs: 2.13M rows and 510 ms of CPU, 260K and 72 ms this
+      // way, the same rows: 2026-11-28; a wallet with no tx there: 270K rows, 27 ms). The index leaves out ArbOS's
+      // start-of-block txs, as the explorer's lists do.
+      await command(`INSERT INTO kept_txs SELECT * REPLACE (bitOr(keep, ${KEEP.WATCH_WALLET}) AS keep) FROM raw_txs
+        WHERE (block, tx_index) IN (SELECT block, tx_index FROM idx_wallet_txs WHERE wallet = {w:String} AND block >= {lo:UInt64}) AND ${TOUCH}`, { w, lo: Number(s.lo) });
       await command(`INSERT INTO kept_trades SELECT * REPLACE (bitOr(keep, ${KEEP.WATCH_WALLET}) AS keep) FROM ev_trades WHERE wallet = {w:String} AND NOT (sign = -1 AND keep = 0)`, { w });
       await save([x]);
     }

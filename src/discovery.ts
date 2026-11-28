@@ -168,7 +168,7 @@ async function origins(up: Up, n: number): Promise<number> {
   return out.length;
 }
 
-const DAY = 830_000, WEEK = 7 * DAY; // blocks (~104 ms)
+const DAY = 830_000; // blocks (~104 ms)
 type Row = { token: string; block: string; log_index: number; tx_hash: string; from: string; to: string; amt: string };
 const tr = (r: Row): Tr => ({ block: Number(r.block), log_index: r.log_index, tx_hash: r.tx_hash, from: r.from, to: r.to, amount: BigInt(r.amt) });
 const byToken = (rs: Row[]) => { const m = new Map<string, Tr[]>(); for (const r of rs) (m.get(r.token) ?? m.set(r.token, []).get(r.token)!).push(tr(r)); return m; };
@@ -177,14 +177,25 @@ const TF = "SELECT token, block, log_index, tx_hash, `from`, `to`, toString(amou
 // and 1.6 s, this 160 MB and 3.2 s (measured 2026-10-31); at 3.4 GB one hit ClickHouse's cap beside the history pass.
 const LEAN = " SETTINGS do_not_merge_across_partitions_select_final = 1, max_threads = 2";
 
+/** PURE. token_markets.curve_at (migration 042): when this curve was first found for the token. A look that finds the
+ *  curve it already had keeps the time, so payouts() reads a curve's whole history once and not at every look. */
+export const curveAt = (curve: string, had: string, hadAt: number, now: number) => (!curve ? 0 : curve === had && hadAt > 0 ? hadAt : now);
+
 async function markets(up: Up): Promise<number> {
   const [tip] = await rows<{ b: string }>("SELECT max(block) AS b FROM ctl_cursors FINAL WHERE name = 'tip'");
-  const due = await rows<{ token: string; block: string; tx_hash: string; minter: string; ts: number }>(
-    `SELECT o.token AS token, o.block AS block, o.tx_hash AS tx_hash, o.minter AS minter, toUnixTimestamp(o.time) AS ts FROM token_origin AS o FINAL
-     LEFT JOIN (SELECT token, final, version FROM token_markets FINAL) AS m ON m.token = o.token
+  // An open token is looked at again after a seventh of its age, hourly at the least (hourly for 7 hours, every 3.4 h
+  // at a day old, daily at a week, every ~4 days at a month). It was hourly for a week, then daily for good, and a
+  // curve that never graduates is never final: 67,111 open tokens made 9,105 looks an hour (2026-11-28), three in four
+  // of all looks, ahead of the ~1.95M older tokens still waiting for their first; this rule makes 3,145. Graduations
+  // come early (of 35 timed ones, half within 1.4 days of the mint, 99% within 16, the latest at 21), and one is
+  // seen at most a seventh of the token's age late.
+  const due = await rows<{ token: string; block: string; tx_hash: string; minter: string; ts: number; had: string; had_at: string }>(
+    `SELECT o.token AS token, o.block AS block, o.tx_hash AS tx_hash, o.minter AS minter, toUnixTimestamp(o.time) AS ts,
+       m.curve AS had, toString(m.curve_at) AS had_at FROM token_origin AS o FINAL
+     LEFT JOIN (SELECT token, final, version, curve, curve_at FROM token_markets FINAL) AS m ON m.token = o.token
      WHERE o.checked = 1 AND o.minter != '' AND (m.version = 0 OR (m.final = 0
-       AND m.version < {now:UInt64} - if(o.block + {week:UInt64} > {tip:UInt64}, 3600000, 86400000)))
-     ORDER BY o.block DESC LIMIT 100`, { now: Date.now(), week: WEEK, tip: Number(tip.b) });
+       AND m.version < {now:UInt64} - greatest(3600000, intDiv(({tip:UInt64} - least(o.block, {tip:UInt64})) * 104, 7))))
+     ORDER BY o.block DESC LIMIT 100`, { now: Date.now(), tip: Number(tip.b) });
   if (!due.length) return 0;
   const t = due.map((d) => d.token), t0 = Math.min(...due.map((d) => Number(d.ts))) - 86_400; // a day early: a token may move before its first Transfer from 0
   // no transfer before its mint: the bound prunes older months. 100 young tokens' tapes: 54M rows, 381 MiB, 32 s without
@@ -216,10 +227,12 @@ async function markets(up: Up): Promise<number> {
   const empty = new Map(ct.map((k) => [k, emptiedAt(curve.get(k)!, F.get(k) ?? [])] as const).filter(([, e]) => e));
   const G = empty.size ? (await rows<Row>(`${TF} WHERE token IN {t:Array(String)} AND tx_hash IN {h:Array(String)} AND sign = 1${SINCE} ORDER BY block, log_index${LEAN}`,
     { t: [...empty.keys()], h: [...empty.values()].map((e) => e!.tx_hash), t0 })) : [];
+  const now = Date.now();
   const out = due.map((d) => {
     const c = curve.get(d.token) ?? "", g = c ? graduationOf(c, F.get(d.token) ?? [], new Map([[empty.get(d.token)?.tx_hash ?? "", G.filter((r) => r.token === d.token).map(tr)]]), P.get(d.token) ?? []) : null;
     return { token: d.token, minter: d.minter, curve: c, grad_block: g?.block ?? 0, grad_tx: g?.tx ?? "", pool: g?.pool ?? "", venue: g?.venue ?? "",
-      final: g || (!c && (lp.has(d.token) || skip.has(d.minter) || Number(d.block) + DAY < Number(tip.b))) ? 1 : 0, version: Date.now() };
+      final: g || (!c && (lp.has(d.token) || skip.has(d.minter) || Number(d.block) + DAY < Number(tip.b))) ? 1 : 0, version: now,
+      curve_at: curveAt(c, d.had, Number(d.had_at), now) };
   });
   await insert("token_markets", out, `markets:${t[0]}:${t.at(-1)}:${Date.now()}`);
   return out.length;
@@ -294,12 +307,17 @@ async function payouts(): Promise<number> {
     await insert("ctl_cursors", [{ name: "payouts_erc20", block: ehi, hash: "", version: Date.now() }], `payouts_erc20:${ehi}`);
     n++;
   }
+  // Curves FOUND since the cursor (token_markets.curve_at), not markets looked at since: every look rewrites its row, so
+  // by version each of the ~12,000 looks an hour sent its curve back here, and 270 times an hour ~46 curves' whole
+  // histories were read again (28M rows, 2.1 GB a time; with the looks' own reads 22% of ClickHouse's CPU and 30% of
+  // its reads, 2026-11-28) to add only what the range steps above write 2 hours later anyway. Once read, a curve's
+  // later payouts come from those steps alone. To read every curve again (prices for old rows): set the cursor to 1.
   const since = Number(c.m) || Date.now() - 7_200_000; // markets written before this were in the last hourly scan
   // from the batch's earliest mint (an hour early), so the reads skip older parts: an hour's 13 curves 1.9M rows, 0.8 s; 100 over a
   // week 41.5M, 15 s; the same 100 unbounded 81M, 67 s (2026-11-05)
-  const fresh = await rows<{ c: string; v: string; t: string }>(`SELECT m.curve AS c, max(m.version) AS v, toString(greatest(min(o.time), toDateTime(3600)) - INTERVAL 1 HOUR) AS t
-    FROM (SELECT token, curve, version FROM token_markets FINAL WHERE curve != '' AND version > {since:UInt64}) AS m
-    LEFT JOIN (SELECT token, time FROM token_origin FINAL WHERE token IN (SELECT token FROM token_markets FINAL WHERE curve != '' AND version > {since:UInt64})) AS o
+  const fresh = await rows<{ c: string; v: string; t: string }>(`SELECT m.curve AS c, max(m.curve_at) AS v, toString(greatest(min(o.time), toDateTime(3600)) - INTERVAL 1 HOUR) AS t
+    FROM (SELECT token, curve, curve_at FROM token_markets FINAL WHERE curve != '' AND curve_at > {since:UInt64}) AS m
+    LEFT JOIN (SELECT token, time FROM token_origin FINAL WHERE token IN (SELECT token FROM token_markets FINAL WHERE curve != '' AND curve_at > {since:UInt64})) AS o
     ON o.token = m.token GROUP BY c ORDER BY v LIMIT ${BATCH} WITH TIES`, { since }); // only these tokens' origins: 133 MiB, not 629 (2026-11-05)
   if (fresh.length) {
     const floor = fresh.map((r) => r.t).sort()[0]; // no origin row is 1970 (all); ponytail: one floor per batch, the oldest token's; per-month batches if mixed ages cost too much

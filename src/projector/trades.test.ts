@@ -36,6 +36,15 @@ test("an ERC-4337 bundle: each userOp's sender owns the logs before its UserOper
   ]);
 });
 
+test("a sender with two userOps in one bundle: one trade per token, netted over both", () => {
+  const t = tradesOfTx(ROUTER, [tr(1, TOKEN, A, POOL, 40n), tr(4, TOKEN, B, POOL, 7n), tr(7, TOKEN, A, POOL, 41n)],
+    [px(2, -40n, 2), px(5, -7n, 1), px(8, -41n, 3)], [{ log_index: 3, sender: A }, { log_index: 6, sender: B }, { log_index: 9, sender: A }]);
+  assert.deepEqual(t, [
+    { wallet: A, token: TOKEN, amount: -81n, usd: 5, eth: 0.02, via: "userop" },
+    { wallet: B, token: TOKEN, amount: -7n, usd: 1, eth: 0.01, via: "userop" },
+  ]);
+});
+
 test("a swap without a price still makes the trade, worth unknown", () => {
   const OTHER = "0x2222222222222222222222222222222222222222";
   const legs = unpricedLegs({ venue: "v2", a0: "-500", a1: "40", sqrt: "0", token0: TOKEN, token1: OTHER, log_index: 3 });

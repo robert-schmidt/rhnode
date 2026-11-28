@@ -49,7 +49,7 @@ let seen: Set<string> | null = null;
  * caller keeps `to` at or below the trace cursor), or emitting their first log there. */
 export async function deriveContracts(up: Client, from: number, to: number): Promise<number> {
   const t = await span(from, to);
-  const fresh = await rows<{ address: string; block: string; time: number; tx_hash: string; deployer: string; factory: string; created: number }>(
+  const cand = await rows<Fresh>(
     `SELECT address, b AS block, t AS time, h AS tx_hash, d AS deployer, f AS factory, c AS created FROM (
      SELECT address, min(block) AS b, toUnixTimestamp(min(time)) AS t, argMin(tx_hash, block) AS h,
        argMax(deployer, by_tx) AS d, max(fac) AS f, max(by_tx) AS c
@@ -62,8 +62,15 @@ export async function deriveContracts(up: Client, from: number, to: number): Pro
            UNION ALL
            SELECT address, block, time, tx_hash, '' AS deployer, '' AS fac, 0 AS by_tx FROM raw_logs
            WHERE block > {from:UInt64} AND block <= {to:UInt64} AND ${inSpan()})
-     WHERE address NOT IN (SELECT address FROM contracts)
      GROUP BY address)`, { from, to, ...t });
+  if (!cand.length) return 0;
+  // Which of them are known: asked for these addresses only. `NOT IN (SELECT address FROM contracts)` in the query above
+  // built a set of every known contract each round (737K: 380 ms of CPU and 298 MB a round, 25,000 rounds in 12 h;
+  // the two steps: 68 ms and 5 MB, 2026-11-28).
+  // ponytail: creations is keyed by address, so its block filter above reads all of it (459K rows, ~30 ms of the 68);
+  // read raw_traces by block instead when that grows.
+  const known = new Set((await rows<{ a: string }>("SELECT toString(address) AS a FROM contracts WHERE address IN {a:Array(String)}", { a: cand.map((c) => c.address) })).map((r) => r.a));
+  const fresh = cand.filter((c) => !known.has(c.address));
   return fresh.length ? writeContracts(up, fresh) : 0;
 }
 

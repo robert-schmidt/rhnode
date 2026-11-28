@@ -23,12 +23,18 @@ export type Trade = { wallet: string; token: string; amount: bigint; usd: number
 
 /** PURE. One tx → its trades. */
 export function tradesOfTx(signer: string, transfers: Transfer[], prices: Leg[], userOps: UserOp[]): Trade[] {
-  const segments = userOps.length
-    ? userOps.map((op, i) => ({ actor: op.sender, via: "userop" as const, lo: i ? userOps[i - 1].log_index : -1, hi: op.log_index }))
-    : [{ actor: signer, via: "swap" as const, lo: -1, hi: Infinity }];
+  // An actor's logs: a signer's whole tx, or all of a sender's userOps. A sender with several ops in one bundle gets
+  // one trade per token, netted over them as a signer's swaps are, so (tx, wallet, token) names one trade: the trade
+  // tables, GET /v1/trades' cursor and its clients all key on it (2026-11-19: two ops of one sender sold the same
+  // token in one bundle and made two rows with one key).
+  const via = userOps.length ? "userop" as const : "swap" as const;
+  const actors = new Map<string, { lo: number; hi: number }[]>();
+  if (!userOps.length) actors.set(signer, [{ lo: -1, hi: Infinity }]);
+  userOps.forEach((op, i) => (actors.get(op.sender) ?? actors.set(op.sender, []).get(op.sender)!).push({ lo: i ? userOps[i - 1].log_index : -1, hi: op.log_index }));
   const out: Trade[] = [];
-  for (const seg of segments) {
-    const inSeg = (l: { log_index: number }) => l.log_index > seg.lo && l.log_index < seg.hi;
+  for (const [actor, ranges] of actors) {
+    const seg = { actor, via };
+    const inSeg = (l: { log_index: number }) => ranges.some((r) => l.log_index > r.lo && l.log_index < r.hi);
     const swaps = prices.filter(inSeg);
     for (const token of new Set(swaps.map((p) => p.token))) {
       let delta = 0n;
