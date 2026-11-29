@@ -299,6 +299,7 @@ If you find this helpful, consider donating:
 - SOL: `E8tLUC1RhBpRoF1we4onS5MkmpDQVVRvrqbE6Pyhufon`
 - EVMs: `0x8F06CE722d269567EbaEe6eA4fECE247534587A7`
 - BTC: `bc1q0jcp0e4muy53xlaxhz6pszgp8a9jpj6cmd95qh`
+- XMR: `42dAQ4wvXHSJcT849sstmVMmp5vPWFbL7PdGvv1WGFiUfmnf78AXpVwbg3X4yZ2xc38QsxJrnniMSKMSJkd1STeLGrssaJs`
 
 ## License
 
