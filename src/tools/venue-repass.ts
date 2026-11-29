@@ -1,6 +1,6 @@
 // One-off (2026-10-31): a venue's trades for the blocks the history pass walked before ingest's decoder knew it (curves:
-// migration 021; Metric OMM: 023; PancakeSwap v3's event: the same deploy): go-live down to where the pass was at that deploy. Per 100K blocks one topic-filtered eth_getLogs on
-// our node (~15 s, measured 2026-10-31), the signer of each tx (the decoder's tx_from), then hist_swaps → kept_swaps
+// migration 021; Metric OMM: 023; PancakeSwap v3's event: the same deploy): go-live down to where the pass was at that deploy. Per 50K blocks one topic-filtered eth_getLogs on
+// our node (100K took ~15 s on 2026-10-31, ~1.5 s on 2026-11-29), the signer of each tx (the decoder's tx_from), then hist_swaps → kept_swaps
 // forever, as the pass writes them. kept_swaps replaces by (pool, block, log_index), so overlapping the pass is harmless.
 // `node src/tools/venue-repass.ts <curve|omm|pancake>[,…]|flap|hoodfun|bags <from> <to>`; exits when done.
 import { cfg } from "../config.ts";
@@ -30,7 +30,9 @@ const venue = process.argv[2] ?? "", keys = venue.split(",") as (keyof typeof TO
 const [from, to] = [Number(process.argv[3]), Number(process.argv[4])];
 if (!keys.every((k) => TOPICS[k]) || !(from > 0 && to >= from) || (keys.some((k) => PADS[k]) && keys.length > 1)) throw new Error("usage: venue-repass.ts <curve|omm|pancake>[,…]|flap|hoodfun|bags <from> <to>");
 const pad = PADS[venue], reg = new Set(pad?.reg ?? []), address = pad?.address ? { address: pad.address } : {};
-const CHUNK = 100_000, PAR = 32;
+// 50K blocks a scan: a failover endpoint refuses more (pocket.network: "block range exceeds maximum 50000"), which ended
+// a 100K-chunk run when our node was too busy to answer (2026-11-29)
+const CHUNK = 50_000, PAR = 32;
 let swaps = 0;
 const t0 = Date.now();
 for (let e = to; e >= from; e -= CHUNK) { // newest first, like the pass

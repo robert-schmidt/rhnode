@@ -9,8 +9,10 @@
 // pool batch at a time, token/token pools priced through bridges (hist-trades.ts loadBridges), ETH/USD from the candles.
 // `--curves <until-block>` (2026-11-29): the same for the launchpad curves decoded since that day (Flap, hood.fun, Bags:
 // migrations 043/044), whose history venue-repass.ts wrote to kept_swaps: every curve pool with no candle below
-// until-block (the first block venue-backfill priced from the raw logs), go-live or not. (A Pons curve without a candle
-// is read again too, and stays without: its swaps were all dust.)
+// until-block (the first block venue-backfill priced from the raw logs), go-live or not. Every curve without a candle
+// is in it, so its first run also gave the Pons curves quoted in a stock token theirs, through a bridge as --missing
+// does for a token/token pool (they had none before go-live: --missing leaves curves out; NVDA 32K curves, SPCX 15K,
+// SPY 7K…, 3M+ swaps). A curve whose swaps were all dust is read again each run and stays without.
 // `node src/tools/hist-candles.ts [--missing|--fix|--curves <until-block>] [from-date]` (default 2026-09-01) up to go-live; the full run resumes at
 // ctl_cursors 'hist_candles', --missing by leaving out the pools that have candles by then. `--fix` re-prices only the
 // (pool, minute)s listed in table hist_fix into hist_fix_prices (both made by hand, rows like hist_prices), to be checked
