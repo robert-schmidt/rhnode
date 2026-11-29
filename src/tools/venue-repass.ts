@@ -28,6 +28,11 @@ const t0 = Date.now();
 for (let e = to; e >= from; e -= CHUNK) { // newest first, like the pass
   const b = Math.max(from, e - CHUNK + 1);
   const all = await up.call<Log[]>("eth_getLogs", [{ ...address, fromBlock: hex(b), toBlock: hex(e), topics: [[...topics]] }]);
+  // a failover endpoint can answer without the block's time (the official RPC's getLogs says 0x0): rows written with
+  // time 0 land in 1970's partition (38 swaps of the first flap run, 2026-11-29), so ask for those blocks' own
+  const noTime = [...new Set(all.filter((l) => !Number(l.blockTimestamp)).map((l) => l.blockNumber))], ts = new Map<string, string>();
+  for (let i = 0; i < noTime.length; i += PAR) await Promise.all(noTime.slice(i, i + PAR).map(async (n) => ts.set(n, (await up.call<{ timestamp: string }>("eth_getBlockByNumber", [n, false])).timestamp)));
+  for (const l of all) if (!Number(l.blockTimestamp)) l.blockTimestamp = ts.get(l.blockNumber)!;
   const logs = all.filter((l) => l.topics[0] !== FLAP_QUOTE_SET), pools = { ev_pools: [], ev_launches: [] } as Parameters<typeof registryRow>[2];
   for (const l of all) if (l.topics[0] === FLAP_QUOTE_SET) registryRow({ ...l, blockHash: "" } as RpcLog, { block: Number(l.blockNumber), tx_index: Number(l.transactionIndex),
     log_index: Number(l.logIndex), tx_hash: l.transactionHash.toLowerCase(), time: Number(l.blockTimestamp), keep: 0, sign: 1 }, pools);
