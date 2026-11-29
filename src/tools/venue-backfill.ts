@@ -30,8 +30,19 @@ const from = Number(process.argv[3] ?? lo.b), to = process.argv[4] ? Number(proc
 console.log(`${venue} backfill ${from}..${to}`);
 let swaps = 0, prices = 0, trades = 0;
 const t0 = Date.now();
+// DERIVE=<tag>: no logs are read and no swap is written; the venue's swaps already in ev_swaps get the prices and trades
+// they lack, under that tag (flap: after venue-repass has made the pools rows of the curves older than go-live).
+const DERIVE = process.env.DERIVE ?? "";
+if (DERIVE && venue !== "flap") throw new Error("DERIVE: flap only");
 for (let b = from; b <= to; b += CHUNK) {
   const e = Math.min(to, b + CHUNK - 1), r = { from: b - 1, to: e, ...await span(b - 1, e), topics: v.topics };
+  if (DERIVE) {
+    const ps = (await rows<{ pool: string }>(`SELECT DISTINCT pool FROM ev_swaps WHERE block > {from:UInt64} AND block <= {to:UInt64} AND ${inSpan()}
+      AND emitter = '${FLAP_PORTAL}' AND venue = 'curve'`, r)).map((x) => x.pool), o = { tag: DERIVE, pools: ps };
+    if (ps.length) { prices += await derivePrices(b - 1, e, o); trades += await deriveTrades(b - 1, e, o); }
+    console.log(JSON.stringify({ to: e, pools: ps.length, prices, trades, s: Math.round((Date.now() - t0) / 1000) }));
+    continue;
+  }
   const logs = await rows<{ block: string; tx_index: number; log_index: number; tx_hash: string; time: string; address: string; topic0: string;
     topic1: string; topic2: string; data: string; keep: number; tx_from: string }>(
     `SELECT l.block, l.tx_index, l.log_index, l.tx_hash, l.time, l.address, l.topic0, l.topic1, l.topic2, l.data, l.keep, t.from AS tx_from

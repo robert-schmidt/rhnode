@@ -88,4 +88,8 @@ test("Flap curve: the price is its price word over 18 quote decimals (a USDG quo
   const u = priceSwap({ venue: "curve", a0: "-49255894722916041508248", a1: "177842", sqrt: sq(3466318044211), token0: TOKEN, token1: USDG }, 18, 2000)!;
   assert.ok(Math.abs(u.price / 3.466318044211e-6 - 1) < 1e-9, String(u.price));
   assert.ok(Math.abs(u.usd - 0.177842) < 1e-9);
+  // a launch buy of 0.000001 ETH ($0.002) is dust anywhere else; here the price is the curve's, not what the trade paid
+  const d = priceSwap({ venue: "curve", a0: "-552000000000000000000", a1: "1000000000000", sqrt: sq(1738761665), token0: TOKEN, token1: "0x0000000000000000000000000000000000000000" }, 18, 2000)!;
+  assert.ok(Math.abs(d.price / 1.738761665e-9 - 1) < 1e-9);
+  assert.equal(priceSwap({ venue: "curve", a0: "-552000000000000000000", a1: "1000000000000", sqrt: "0", token0: TOKEN, token1: "0x0000000000000000000000000000000000000000" }, 18, 2000), null); // a Pons curve's dust
 });

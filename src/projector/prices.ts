@@ -67,13 +67,16 @@ export function priceSwap(s: Swap, tokenDecimals: number | undefined, ethUsd: nu
   } else raw = Math.abs(Number(quoteDelta) / Number(tokenDelta));
   const quoteAmount = Math.abs(Number(quoteDelta)) / 10 ** dq;
   const toUsd = side.quote === USDG ? 1 : b ? b.usd : ethUsd ?? 0;
-  if (toUsd > 0 && quoteAmount * toUsd < DUST_USD) return null;
+  // (a Flap curve's price is its price word, the curve's own state, whatever the trade's size: 63% of its trades are a
+  // launch buy under a cent, 4,561 of 7,275 in 14 days, 2026-11-29, and each still tells the token's price)
+  const word = s.venue === "curve" && sqrt > 0;
+  if (toUsd > 0 && quoteAmount * toUsd < DUST_USD && !word) return null;
   if (limit) {
     if (quoteAmount * toUsd < 1) return null;
     raw = Math.abs(Number(quoteDelta) / Number(tokenDelta));
   }
   // a curve with a price word (Flap, swaplog.ts): the price is over 18 quote decimals whatever the quote has
-  const price = raw * 10 ** (tokenDecimals - (s.venue === "curve" && sqrt > 0 && !limit ? 18 : dq));
+  const price = raw * 10 ** (tokenDecimals - (word && !limit ? 18 : dq));
   return { ...side, tokenDelta, quoteDelta, price, quoteAmount, priceUsd: price * toUsd, usd: quoteAmount * toUsd };
 }
 
@@ -96,7 +99,8 @@ export type Only = { tag: string; venue?: "curve" | "omm"; pools?: string[] };
 export const onlySql = (o?: Only) => (!o ? "" : o.venue ? `AND venue = '${o.venue}'` : "AND pool IN {only_pools:Array(String)}");
 
 /** Price every swap in (from, to] whose pool is resolved; returns rows written. only: just that subset, priced at the
- *  ETH/USD the range already holds (its other swaps are priced already). unpriced: gets the legs of the swaps left
+ *  ETH/USD the range already holds (its other swaps are priced already), and never a swap that has its price: a subset
+ *  run again (pools resolved since, under another tag) adds what is missing. unpriced: gets the legs of the swaps left
  *  without a price, with their tx (deriveTrades takes them). */
 export async function derivePrices(from: number, to: number, only?: Only, unpriced?: (Leg & { tx_hash: string })[]): Promise<number> {
   if (only) {
@@ -122,7 +126,9 @@ async function priceRange(from: number, to: number, o: Only | undefined, fixedEt
        -- whole every round to find ~15 pools (2.74M rows, 193 ms of CPU; 92K and 43 ms this way, 2026-11-28). A list
        -- of values in PREWHERE does pick by key; the key filter still runs before FINAL's merge.
        WHERE pool IN (SELECT pool FROM ev_swaps WHERE block > {from:UInt64} AND block <= {to:UInt64} AND ${inSpan()} ${only}) AND ok = 1) AS p USING pool
-     WHERE s.block > {from:UInt64} AND s.block <= {to:UInt64} AND ${inSpan("s.time")} AND s.sign = 1 ${only.replace("venue", "s.venue")} ORDER BY s.block, s.log_index`,
+     WHERE s.block > {from:UInt64} AND s.block <= {to:UInt64} AND ${inSpan("s.time")} AND s.sign = 1 ${only.replace("venue", "s.venue")}
+       ${o ? `AND (s.block, s.log_index) NOT IN (SELECT block, log_index FROM ev_prices WHERE block > {from:UInt64} AND block <= {to:UInt64} AND ${inSpan()})` : ""}
+     ORDER BY s.block, s.log_index`,
     { from, to, ...await span(from, to), ...(o ? { only_pools: o.pools ?? [] } : {}) },
   );
   const tokens = [...new Set(swaps.flatMap((s) => [s.token0, s.token1]))].filter((t) => !(t in QUOTE_DECIMALS));
