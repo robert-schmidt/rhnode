@@ -244,7 +244,7 @@ Exactness for API consumers: `serve_tokens.complete`, the raw window (`raw_block
   sudo systemctl daemon-reload && sudo systemctl enable --now rhnode-heal.timer
   ```
 - **Backups:** `ops/rhnode-backup.timer` runs `ops/backup.sh` nightly. It dumps only what the node can't give back (tables
-  from tip traces, `ctl_*` state, small slow-to-recompute tables: ~400 MB, 40 s), keeps the newest `BACKUP_KEEP`
+  from tip traces, `ctl_*` state, small slow-to-recompute tables: 5.7 GB in 3 minutes, measured 2026-11-29; ~400 MB when the index was a week old), keeps the newest `BACKUP_KEEP`
   here (default 1), and uploads each one to `BACKUP_SSH` if set: there `ops/backup-recv.sh` lets that key only add files and keeps the newest 1.
   Everything else is rebuilt from the node by the history pass.
   Restore (pull the dump back from the backup box first) with `sudo sh ops/restore.sh /srv/rhnode-backups/<dump>`: it verifies the checksums, loads tables that are empty
