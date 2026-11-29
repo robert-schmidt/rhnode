@@ -2,7 +2,8 @@
 // the tip. Read by the API (GET /v1/tokens/{t}, POST /v1/tokens) and the explorer's token pages. Definitions (2026-10-31):
 // - main pool: a launchpad token's own market (official: true), never another pool: Pons v2's curve until it graduates, then
 //   the meme-hook v4 pool created in the graduation's block (decoys use that hook too); Flap's and hood.fun's migration pool
-//   (none before, as their curves aren't decoded); Bags' poolId from TokenCreated. Any other token: against a quote asset,
+//   (Flap's curve in the portal before that, decoded since 2026-11-29; none for hood.fun, whose curve isn't decoded); Bags'
+//   poolId from TokenCreated. Any other token: against a quote asset,
 //   verified first, then most net USD volume in 24 h, then most ever (1-minute candles);
 // - net volume: a tx's swaps in one pool count as what is left after buys and sells cancel (a same-tx round trip, wash,
 //   counts ~0); the *_raw_usd fields keep the gross, so wash shows as the gap;
@@ -25,7 +26,7 @@
 import { parseAbi } from "viem";
 import { rows } from "./ch.ts";
 import { PROTOCOL } from "./chain/protocol.ts";
-import { MULTICALL3, NATIVE_ETH, PONS_V2_MEME_HOOK, USDG, V4_STATE_VIEW, WETH } from "./chain/constants.ts";
+import { FLAP_PORTAL, MULTICALL3, NATIVE_ETH, PONS_V2_MEME_HOOK, USDG, V4_STATE_VIEW, WETH, flapCurveId, flapCurveToken } from "./chain/constants.ts";
 import { QUOTE_DECIMALS, sides } from "./projector/prices.ts";
 import { multicall, type Call } from "./projector/pools.ts";
 import type { Client } from "./chain/upstream.ts";
@@ -37,6 +38,9 @@ export const ADDR = /^0x[0-9a-f]{40}$/;
 const DEAD = "0x000000000000000000000000000000000000dead";
 const ERC20 = parseAbi(["function balanceOf(address) view returns (uint256)"]);
 const MC3 = parseAbi(["function getEthBalance(address) view returns (uint256)"]);
+// Flap's portal, per token (Sourcify-verified ABI; the struct is all static words, so it reads as a flat tuple): word 1 is
+// the quote the curve holds, 0 once the token went to a DEX
+const FLAP = parseAbi(["function getTokenV2(address) view returns (uint8, uint256, uint256, uint256, uint8, uint256, uint256)"]);
 const V2 = parseAbi(["function getReserves() view returns (uint112, uint112, uint32)"]);
 // only the first two words: v3 forks disagree on the rest of slot0
 const V3 = parseAbi(["function slot0() view returns (uint160, int24)", "function liquidity() view returns (uint128)",
@@ -73,7 +77,9 @@ export async function official(t: string[]): Promise<Map<string, string>> {
   // Bags' second factory names no pool we trust at launch: such a token's market comes from its trades, like any token's.
   return new Map([...L.values()].filter((l) => l.source !== "bags" || field(l.detail, "poolId")).map((l) => [l.token,
     l.source === "pons-v2" ? (M.has(l.token) ? G.get(l.token) ?? "" : field(l.detail, "curve"))
-      : l.source === "bags" ? field(l.detail, "poolId") : field(M.get(l.token)?.detail, "pool")]));
+      : l.source === "bags" ? field(l.detail, "poolId")
+      : l.source === "flap" && !M.has(l.token) ? flapCurveId(l.token) // its curve in the portal until LaunchedToDEX names a pool
+      : field(M.get(l.token)?.detail, "pool")]));
 }
 const BAND = 92_103, MAX_TICK = 887_272; // ln(10,000) / ln(1.0001) ticks each side
 const LAUNCHPADS = [...PROTOCOL.values()].filter((e) => e.kind === "launchpad").map((e) => e.address);
@@ -179,14 +185,16 @@ async function tipState(up: Up, ps: (Tip & { quote: string })[]): Promise<Map<st
     if (slots.has(p.pool)) continue;
     slots.set(p.pool, calls.length);
     if (p.venue === "v2") calls.push({ target: p.pool, abi: V2, fn: "getReserves" });
-    else if (p.venue === "curve") { const q = p.quote;
-      calls.push(q === NATIVE_ETH || !q ? { target: MULTICALL3, abi: MC3, fn: "getEthBalance", args: [p.pool] } : { target: q, abi: ERC20, fn: "balanceOf", args: [p.pool] }); }
+    else if (p.venue === "curve") { const q = p.quote, ft = flapCurveToken(p.pool); // a Flap curve is an id inside the portal, not an address
+      calls.push(ft ? { target: FLAP_PORTAL, abi: FLAP, fn: "getTokenV2", args: [ft] }
+        : q === NATIVE_ETH || !q ? { target: MULTICALL3, abi: MC3, fn: "getEthBalance", args: [p.pool] } : { target: q, abi: ERC20, fn: "balanceOf", args: [p.pool] }); }
     else if (p.venue === "omm") calls.push({ target: p.token0, abi: ERC20, fn: "balanceOf", args: [p.pool] }, { target: p.token1, abi: ERC20, fn: "balanceOf", args: [p.pool] });
     else if (p.venue === "v3") calls.push({ target: p.pool, abi: V3, fn: "slot0" }, { target: p.pool, abi: V3, fn: "liquidity" },
       { target: p.token0, abi: ERC20, fn: "balanceOf", args: [p.pool] }, { target: p.token1, abi: ERC20, fn: "balanceOf", args: [p.pool] });
     else calls.push({ target: V4_STATE_VIEW, abi: SV, fn: "getSlot0", args: [p.pool] }, { target: V4_STATE_VIEW, abi: SV, fn: "getLiquidity", args: [p.pool] });
   }
   const res = await mc(up, calls);
+  for (const p of ps) if (p.venue === "curve" && flapCurveToken(p.pool)) { const i = slots.get(p.pool)!, r = res[i] as readonly bigint[] | null; res[i] = r ? r[1] : null; }
   const at = (pool: string, k: number) => (res[slots.get(pool)! + k] ?? undefined) as Raw;
 
   // v3/v4: the tick bitmap words around the price, then the liquidityNet of every initialized tick found in the band.

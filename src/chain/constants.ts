@@ -55,6 +55,12 @@ export const FLAP_PORTAL = "0x26605f322f7ff986f381bb9a6e3f5dab0beaeb09"; // prox
 // Flap's per-token bonding curves are BeaconProxies of this beacon (impl 0xf9adbaff5610ffce26855747049c69973a8176e5): token0/token1
 // and a Uniswap-v2-shaped Swap, but no factory() (2026-11-05: 8,120 of the 8,121 v2 pools that failed to resolve in Oct 22–29).
 export const FLAP_CURVE_BEACON = "0x62bae055f7d14eb73e333e6c2d31daac6c2f592e";
+// A Flap token's bonding curve lives inside the portal (no contract of its own), so its pool is an id under a manager, as
+// a v4 pool's is: the token left-padded to 32 bytes, manager and factory the portal (measured 2026-11-29: 5,693 launches
+// in 14 days, 99.8% quoted in native ETH; the portal's getTokenV2(token) gives the curve's reserve).
+export const flapCurveId = (token: string) => "0x" + "0".repeat(24) + token.slice(2).toLowerCase();
+/** The token of a Flap curve id, null for anything else (an address, a v4 poolId). */
+export const flapCurveToken = (pool: string) => (pool.length === 66 && pool.startsWith("0x" + "0".repeat(24)) ? "0x" + pool.slice(26) : null);
 export const HOODFUN_LAUNCHPAD = "0x5fcc1df0dc020cf454e742e9a8ae2554c37a452c"; // "HoodCustomLaunchpad"
 
 /** Every launchpad/factory address we know — protocol custody, never a

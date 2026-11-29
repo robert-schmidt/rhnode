@@ -462,5 +462,21 @@
    "transactionHash": "0x24f709a7affea20ee68e70ec6545bd9aa019e47f9ee1bd844a3982a63ef1eb98",
    "logIndex": "0x26"
   }
+ ],
+ "flap_TokenQuoteSet": [
+  {
+   "address": "0x26605f322f7ff986f381bb9a6e3f5dab0beaeb09",
+   "topics": [
+    "0x3ceb902d3c555c21c3415b6aa839104b18e4825b2f8324011ff979089a507a8c"
+   ],
+   "data": "0x000000000000000000000000d33cb4382d80b7c1cca7667f88722d4247d377770000000000000000000000000000000000000000000000000000000000000000",
+   "blockNumber": "0x778cccd",
+   "transactionHash": "0x372af498e97065f50103cbab1777f3a758f1b3375ee2e55c504de167c172170f",
+   "transactionIndex": "0x2",
+   "blockHash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+   "blockTimestamp": "0x0",
+   "logIndex": "0x12",
+   "removed": false
+  }
  ]
 }

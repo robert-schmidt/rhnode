@@ -76,3 +76,16 @@ test("a swap that drains a v4 range to its tick limit: the price is what it paid
   close(p.priceUsd, 0.00005); // $200 for 4M tokens
   assert.equal(priceSwap({ venue: "v4", a0: "4000", a1: "-2", sqrt: MAX, token0: TOKEN, token1: USDG }, 18, 3000), null);
 });
+
+test("Flap curve: the price is its price word over 18 quote decimals (a USDG quote has 6), the worth what the trader paid", () => {
+  const sq = (post: number) => BigInt(Math.round(Math.sqrt(post / 1e18) * 2 ** 96)).toString();
+  // 0x695d9e5e…: 0.0000995 ETH for 54,938.38 tokens, postPrice 1738761665
+  const e = priceSwap({ venue: "curve", a0: "-54938379134743491453254", a1: "99500000000000", sqrt: sq(1738761665), token0: TOKEN, token1: "0x0000000000000000000000000000000000000000" }, 18, 2000)!;
+  assert.equal(e.tokenDelta, 54938379134743491453254n);
+  assert.ok(Math.abs(e.price / 1.738761665e-9 - 1) < 1e-9);
+  assert.ok(Math.abs(e.usd - 0.199) < 1e-9);
+  // block 117964227: 0.177842 USDG for 49,255.89 tokens, postPrice 3466318044211 (execution 3.61e-6: fee and tax)
+  const u = priceSwap({ venue: "curve", a0: "-49255894722916041508248", a1: "177842", sqrt: sq(3466318044211), token0: TOKEN, token1: USDG }, 18, 2000)!;
+  assert.ok(Math.abs(u.price / 3.466318044211e-6 - 1) < 1e-9, String(u.price));
+  assert.ok(Math.abs(u.usd - 0.177842) < 1e-9);
+});

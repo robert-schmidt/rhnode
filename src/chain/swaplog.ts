@@ -12,6 +12,7 @@
 // reads, with a test. v2 has no signed amounts, so its in/out pairs are stored
 // as in − out per token.
 import { toEventSelector } from "viem";
+import { FLAP_PORTAL, flapCurveId } from "./constants.ts";
 
 export const SWAP_V2 = toEventSelector("Swap(address,uint256,uint256,uint256,uint256,address)");
 export const SWAP_V3 = toEventSelector("Swap(address,address,int256,int256,uint160,uint128,int24)");
@@ -25,6 +26,17 @@ export const SWAP_PANCAKE_V3 = toEventSelector("Swap(address,address,int256,int2
 // 0x08f1387c… (curve → buyer = tokens out) and 0xae3a30b4… (seller → curve = tokens in), 2026-10-31.
 export const PONS_CURVE_BUY = "0xec36bf571f136799e8dc0b0b8bea4b04d8bd3d43de838aab0d5fc21d4cbfc455";
 export const PONS_CURVE_SELL = "0x8113d738abdcb6b38357e9d53a54a7157861a09031b453651f0fe7fe151f59df";
+
+// A Flap bonding curve, inside the portal (Sourcify-verified "Portal" ABI): TokenBought/TokenSold(ts, token, buyer|seller,
+// amount, eth, fee, postPrice), nothing indexed. `eth` is in the token's quote (native ETH for 99.8%): what the buyer paid,
+// fee and the token's tax included, or what the seller got, net of both; `fee` is the portal's 1% alone, a tax token's 3%
+// goes unnamed. So the amounts are the trader's (the worth of the trade) and the price is postPrice, the curve's price
+// after the trade: quote per token ×1e18 with the quote taken as 18 decimals whatever it has (a USDG-quoted curve:
+// 3.47e12 for 3.6e-6 USDG a token). Checked 2026-11-29 against the legs of 0x695d9e5e… (buy: 0.0000995 ETH in, 54,938.38
+// tokens out) and 0x6a56cda6… (sell: the same tokens in, 0.0000917 ETH out). Only the portal's own logs count: the pool
+// id comes from the data, so anyone else's log with this topic could name any token.
+export const FLAP_BUY = toEventSelector("TokenBought(uint256,address,address,uint256,uint256,uint256,uint256)");
+export const FLAP_SELL = toEventSelector("TokenSold(uint256,address,address,uint256,uint256,uint256,uint256)");
 
 // Metric OMM (an oracle-priced bin market maker; ~35K swaps a day in 78 pools, 2026-10-31): Swap(sender, recipient,
 // details, amountDeltas, platformFees), amountDeltas packing amount0 (high 128 bits) and amount1 (low), both signed and
@@ -42,7 +54,7 @@ export type SwapLog = {
   recipient: string | null;
   amount0: bigint;
   amount1: bigint;
-  /** null on v2: a pair has no price word. */
+  /** null on v2: a pair has no price word. A Flap curve: its postPrice as a sqrt price over 18 quote decimals (above). */
   sqrtPriceX96: bigint | null;
   liquidity: bigint | null;
   tick: number | null;
@@ -99,6 +111,15 @@ export function decodeSwap(log: { address: string; topics: string[]; data: strin
       return {
         venue: "curve", pool: log.address.toLowerCase(), sender: addr(log.topics[1]), recipient: addr(log.topics[2]),
         amount0: buy ? -b : a, amount1: buy ? a : -b, sqrtPriceX96: null, liquidity: null, tick: null, fee: null,
+      };
+    }
+    if ((t0 === FLAP_BUY || t0 === FLAP_SELL) && log.address.toLowerCase() === FLAP_PORTAL) {
+      if (hex.length < 64 * 7) return null;
+      const who = "0x" + word(hex, 2).slice(24), amount = uint(word(hex, 3)), quote = uint(word(hex, 4)), buy = t0 === FLAP_BUY;
+      return {
+        venue: "curve", pool: flapCurveId("0x" + word(hex, 1).slice(24)), sender: who, recipient: who,
+        amount0: buy ? -amount : amount, amount1: buy ? quote : -quote,
+        sqrtPriceX96: BigInt(Math.round(Math.sqrt(Number(uint(word(hex, 6))) / 1e18) * 2 ** 96)), liquidity: null, tick: null, fee: null,
       };
     }
     return null;

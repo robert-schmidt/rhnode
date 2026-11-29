@@ -1,5 +1,6 @@
 // Swap → price (migrations/004_prices.sql). v3/v4 price is the pool's price AFTER the swap (sqrtPriceX96);
-// v2, curves and Metric OMM pools have no price word, so it is the swap's execution price (v2: fee included; a curve: fees excluded).
+// v2, Pons curves and Metric OMM pools have no price word, so it is the swap's execution price (v2: fee included; a Pons
+// curve: fees excluded). A Flap curve's is the curve's price after the trade, as v3's.
 // A pool of two non-quote tokens (a launch paired with a tokenised stock) is priced through a bridge, never more than two
 // hops: the side with its own price against WETH/ETH/USDG in the range is the quote (both: the one with more such volume),
 // at the median of its ≥ $100 swaps in verified quote pools in the range, else its last such price in the BRIDGE_BLOCKS
@@ -71,7 +72,8 @@ export function priceSwap(s: Swap, tokenDecimals: number | undefined, ethUsd: nu
     if (quoteAmount * toUsd < 1) return null;
     raw = Math.abs(Number(quoteDelta) / Number(tokenDelta));
   }
-  const price = raw * 10 ** (tokenDecimals - dq);
+  // a curve with a price word (Flap, swaplog.ts): the price is over 18 quote decimals whatever the quote has
+  const price = raw * 10 ** (tokenDecimals - (s.venue === "curve" && sqrt > 0 && !limit ? 18 : dq));
   return { ...side, tokenDelta, quoteDelta, price, quoteAmount, priceUsd: price * toUsd, usd: quoteAmount * toUsd };
 }
 

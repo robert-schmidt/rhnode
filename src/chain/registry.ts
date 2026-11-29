@@ -27,10 +27,12 @@ import {
   UNIV4_POOL_MANAGER,
   V3LAUNCH_FACTORY,
   WETH,
+  flapCurveId,
   lc,
 } from "./constants.ts";
 
-export type PoolKind = "v2" | "v3" | "v4";
+/** curve: a launchpad's bonding curve named by an event of its own (Flap's portal curves; a Pons curve's row comes from its launch). */
+export type PoolKind = "v2" | "v3" | "v4" | "curve";
 
 /** A normalized chain event — what the ingest layer consumes. */
 export type ChainEvent =
@@ -164,6 +166,16 @@ const entries: Entry[] = [
       symbol: String(a.symbol ?? ""),
       metadataUri: String(a.meta ?? ""),
     }),
+  },
+  // Emitted in every launch tx, after TokenCreated (5,693 of 5,693 in 14 days, 2026-11-29): the curve's pools row, token1
+  // its quote (address(0): native ETH), so its trades (swaplog.ts FLAP_BUY/FLAP_SELL) have a pool to be priced in.
+  {
+    key: "flap:TokenQuoteSet",
+    address: FLAP_PORTAL,
+    topic0: "0x3ceb902d3c555c21c3415b6aa839104b18e4825b2f8324011ff979089a507a8c",
+    abi: parseAbiItem("event TokenQuoteSet(address token, address quoteToken)") as AbiEvent,
+    observed: "live portal logs (fixture), Sourcify-verified ABI of the impl 0x413612ff…",
+    normalize: (a) => ({ kind: "pool", source: "flap", poolKind: "curve", pool: flapCurveId(s(a.token)), token0: s(a.token), token1: s(a.quoteToken) }),
   },
   {
     key: "flap:LaunchedToDEX",
