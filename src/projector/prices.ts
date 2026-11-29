@@ -8,7 +8,7 @@
 // verified pools and ≥ $100 swaps keep decoys out). A swap left without a price still gives the projector its token
 // legs (unpricedLegs), so the trade exists with an unknown worth.
 import { insert, inSpan, rows, span } from "../ch.ts";
-import { NATIVE_ETH, USDG, WETH } from "../chain/constants.ts";
+import { NATIVE_ETH, USDG, WETH, flapCurveToken } from "../chain/constants.ts";
 
 // A swap that drains a v3/v4 range leaves the pool at its tick limit (±887,272; BOOMER/USDG 2026-11-01: 3.4e50 USD, and a
 // bridge took it: two token/token pools got trades worth up to 4e57). Past ±800,000 (a raw price beyond 1e34 either way)
@@ -45,7 +45,7 @@ export function sides(t0: string, t1: string, bridges?: Map<string, Bridge>): { 
   return null;
 }
 
-export type Swap = { venue: "v2" | "v3" | "v4" | "curve" | "omm"; a0: string; a1: string; sqrt: string; token0: string; token1: string };
+export type Swap = { venue: "v2" | "v3" | "v4" | "curve" | "omm"; pool: string; a0: string; a1: string; sqrt: string; token0: string; token1: string };
 
 /** PURE. Trader-side deltas (+ = received), price in quote per token (human units), quote amount. null when
  *  the pool isn't against a quote asset, the token's decimals are unknown, or the swap moved no token. */
@@ -67,16 +67,17 @@ export function priceSwap(s: Swap, tokenDecimals: number | undefined, ethUsd: nu
   } else raw = Math.abs(Number(quoteDelta) / Number(tokenDelta));
   const quoteAmount = Math.abs(Number(quoteDelta)) / 10 ** dq;
   const toUsd = side.quote === USDG ? 1 : b ? b.usd : ethUsd ?? 0;
-  // (a Flap curve's price is its price word, the curve's own state, whatever the trade's size: 63% of its trades are a
-  // launch buy under a cent, 4,561 of 7,275 in 14 days, 2026-11-29, and each still tells the token's price)
+  // (a curve's price word is the curve's own state, whatever the trade's size: 63% of Flap's trades are a launch buy
+  // under a cent, 4,561 of 7,275 in 14 days, 2026-11-29, and each still tells the token's price)
   const word = s.venue === "curve" && sqrt > 0;
   if (toUsd > 0 && quoteAmount * toUsd < DUST_USD && !word) return null;
   if (limit) {
     if (quoteAmount * toUsd < 1) return null;
     raw = Math.abs(Number(quoteDelta) / Number(tokenDelta));
   }
-  // a curve with a price word (Flap, swaplog.ts): the price is over 18 quote decimals whatever the quote has
-  const price = raw * 10 ** (tokenDecimals - (word && !limit ? 18 : dq));
+  // Flap's price word (swaplog.ts) is over 18 quote decimals whatever the quote has; hood.fun's and Bags' are raw ratios
+  // (hood.fun shares Flap's id shape, and its quote is native ETH: 18 either way)
+  const price = raw * 10 ** (tokenDecimals - (word && !limit && flapCurveToken(s.pool) ? 18 : dq));
   return { ...side, tokenDelta, quoteDelta, price, quoteAmount, priceUsd: price * toUsd, usd: quoteAmount * toUsd };
 }
 

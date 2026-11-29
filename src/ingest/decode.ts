@@ -2,7 +2,7 @@
 // tests all go through here, so their outputs match (ARCHITECTURE §4). Rows are ClickHouse
 // JSONEachRow: lower-case hex, big numbers as decimal strings.
 import { decodeAbiParameters } from "viem";
-import { decodeChainLog, registryEntries, type RawLog } from "../chain/registry.ts";
+import { curvePool, decodeChainLog, registryEntries, type RawLog } from "../chain/registry.ts";
 import { decodeSwap } from "../chain/swaplog.ts";
 import { fillOf, proxyFillOf, RELAY_PROXY, RELAY_ROUTERS } from "../chain/relay.ts";
 import { KEEP, type KeepCtx } from "./keep.ts";
@@ -152,5 +152,7 @@ export function registryRow(l: RpcLog, lb: Record<string, unknown>, out: Pick<Ro
       ...lb, time, kind: ev.kind, source: ev.source, token: ev.token, deployer: ev.kind === "launch" ? ev.deployer : "",
       detail: JSON.stringify(ev, (_k, x) => (typeof x === "bigint" ? x.toString() : x)),
     });
+    const c = curvePool(ev); // hood.fun, Bags: the launch names the curve its trades happen on
+    if (c) out.ev_pools.push({ ...lb, time, venue: "curve", pool: c.pool, token0: ev.token, token1: c.quote, fee: 0, tick_spacing: 0, hooks: "", source: ev.source });
   }
 }

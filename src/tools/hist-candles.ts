@@ -7,7 +7,11 @@
 // projector takes it per tick range). Runs in the "bulk" workload. Token/token pools and pools resolved after that run
 // got no candles in it: `--missing` adds them, the pools with swaps before go-live and no candle before it, a
 // pool batch at a time, token/token pools priced through bridges (hist-trades.ts loadBridges), ETH/USD from the candles.
-// `node src/tools/hist-candles.ts [--missing|--fix] [from-date]` (default 2026-09-01) up to go-live; the full run resumes at
+// `--curves <until-block>` (2026-11-29): the same for the launchpad curves decoded since that day (Flap, hood.fun, Bags:
+// migrations 043/044), whose history venue-repass.ts wrote to kept_swaps: every curve pool with no candle below
+// until-block (the first block venue-backfill priced from the raw logs), go-live or not. (A Pons curve without a candle
+// is read again too, and stays without: its swaps were all dust.)
+// `node src/tools/hist-candles.ts [--missing|--fix|--curves <until-block>] [from-date]` (default 2026-09-01) up to go-live; the full run resumes at
 // ctl_cursors 'hist_candles', --missing by leaving out the pools that have candles by then. `--fix` re-prices only the
 // (pool, minute)s listed in table hist_fix into hist_fix_prices (both made by hand, rows like hist_prices), to be checked
 // and then swapped in: the runs before the tick-limit rule (prices.ts LIMIT_TICK) left 8,699 minutes at 1e41..1e50 USD.
@@ -114,17 +118,21 @@ async function main(fromDate: string) {
 /** The pools left out of the full run: 1,000 at a time, each batch's swaps of the whole range read once in key order.
  *  Resumable: a pool done has candles, so a re-run leaves it out. ponytail: a run stopped inside a batch leaves that
  *  batch's later chunks out for good (their pools have candles by then); re-run with a fresh hist_prices pass if it matters. */
-async function missing(fromDate: string, fix = false) {
+async function missing(fromDate: string, fix = false, curvesUntil = 0) {
   const from = Math.floor(Date.parse(`${fromDate}T00:00:00Z`) / 1000);
-  const [g] = await rows<{ block: string }>("SELECT block FROM ctl_cursors FINAL WHERE name = 'golive'");
-  const [gt] = await rows<{ t: number }>("SELECT toUnixTimestamp(min(time)) AS t FROM ev_swaps WHERE block >= {g:UInt64} AND block < {g:UInt64} + 1000", { g: g.block });
+  const [g] = curvesUntil ? [{ block: String(curvesUntil) }] : await rows<{ block: string }>("SELECT block FROM ctl_cursors FINAL WHERE name = 'golive'");
+  // --curves: the bound's time is the last kept curve trade below it (raw rows that old are going or gone)
+  const [gt] = await rows<{ t: number }>(curvesUntil
+    ? "SELECT toUnixTimestamp(max(time)) + 1 AS t FROM kept_swaps WHERE venue = 'curve' AND time >= toDateTime({from:UInt32}) AND block < {g:UInt64}"
+    : "SELECT toUnixTimestamp(min(time)) AS t FROM ev_swaps WHERE block >= {g:UInt64} AND block < {g:UInt64} + 1000", { g: g.block, from });
   const golive = Number(gt.t), r = { from, g: g.block, gt: golive };
   const traded = await rows<{ pool: string }>(fix ? "SELECT DISTINCT pool FROM hist_fix"
-    : "SELECT DISTINCT pool FROM kept_swaps WHERE time >= toDateTime({from:UInt32}) AND block < {g:UInt64} AND venue != 'curve'", r);
+    : `SELECT DISTINCT pool FROM kept_swaps WHERE time >= toDateTime({from:UInt32}) AND block < {g:UInt64} AND venue ${curvesUntil ? "=" : "!="} 'curve'`, r);
   const candled = new Set(fix ? [] : (await rows<{ pool: string }>(
     "SELECT DISTINCT pool FROM agg_candles_1m WHERE minute >= toDateTime({from:UInt32}) AND minute < toDateTime({gt:UInt32})", r)).map((x) => x.pool));
   const only = fix ? "AND (s.pool, toStartOfMinute(s.time)) IN (SELECT pool, minute FROM hist_fix)" : "", into = fix ? "hist_fix_prices" : "hist_prices";
-  const tag = fix ? "hist-candles-fix" : "hist-candles-missing";
+  const tag = fix ? "hist-candles-fix" : curvesUntil ? "hist-candles-curves" : "hist-candles-missing";
+  const cursor = !fix && !curvesUntil; // a swap with a price word always has its price, so a pool done has candles: no cursor needed
   const want = traded.map((x) => x.pool).filter((x) => !candled.has(x));
   const pools = new Map<string, PoolRow>();
   for (let i = 0; i < want.length; i += 1_000)
@@ -138,7 +146,7 @@ async function missing(fromDate: string, fix = false) {
   const isBridged = (p: PoolRow) => !(p.token0 in QUOTE_DECIMALS) && !(p.token1 in QUOTE_DECIMALS);
   // --missing resumes after the last pool it finished (ctl_cursors 'hist_candles_missing', hash = from-date:pool): the
   // server's memory cap stopped it three times on 2026-11-06, and each restart redid every pool that had no price
-  const [rc] = fix ? [] : await rows<{ hash: string }>("SELECT hash FROM ctl_cursors FINAL WHERE name = 'hist_candles_missing'");
+  const [rc] = !cursor ? [] : await rows<{ hash: string }>("SELECT hash FROM ctl_cursors FINAL WHERE name = 'hist_candles_missing'");
   const after = rc?.hash.startsWith(`${fromDate}:`) ? rc.hash.slice(fromDate.length + 1) : "";
   const ids = [...pools.keys()].sort().filter((id) => id > after);
   const mark = (hash: string) => ch.insert({ table: "ctl_cursors", values: [{ name: "hist_candles_missing", block: 0, hash, version: Date.now() }], format: "JSONEachRow" });
@@ -183,15 +191,17 @@ async function missing(fromDate: string, fix = false) {
       if (out.length >= FLUSH) { await insert(into, out, `${tag}:${fromDate}:${batch[0]}:${n++}`); priced += out.length; out = []; }
     }
     if (out.length) { await insert(into, out, `${tag}:${fromDate}:${batch[0]}:${n++}`); priced += out.length; }
-    if (!fix) await mark(`${fromDate}:${batch[batch.length - 1]}`);
+    if (cursor) await mark(`${fromDate}:${batch[batch.length - 1]}`);
     console.log(JSON.stringify({ at: new Date().toISOString(), pools: Math.min(i + per, ids.length), of: ids.length, bridgeTokens: bt.length, swaps, priced, s: Math.round((Date.now() - t0) / 1000) }));
   }
-  if (!fix) await mark(""); // done: a later run starts over
+  if (cursor) await mark(""); // done: a later run starts over
   console.log(`[hist-candles --missing] done: ${swaps} swaps, ${priced} priced, ${Math.round((Date.now() - t0) / 1000)} s`);
 }
 
 if (import.meta.main) {
-  const args = process.argv.slice(2), fix = args[0] === "--fix", miss = fix || args[0] === "--missing", date = (miss ? args[1] : args[0]) ?? "2026-09-01";
-  await workload.run("bulk", () => (miss ? missing(date, fix) : main(date)));
+  const args = process.argv.slice(2), fix = args[0] === "--fix", curves = args[0] === "--curves" ? Number(args[1]) : 0, miss = fix || args[0] === "--missing";
+  if (args[0] === "--curves" && !(curves > 0)) throw new Error("usage: hist-candles.ts --curves <until-block> [from-date]");
+  const date = (curves ? args[2] : miss ? args[1] : args[0]) ?? "2026-09-01";
+  await workload.run("bulk", () => (miss || curves ? missing(date, fix, curves) : main(date)));
   process.exit(0); // own exit: open sockets would keep a one-off alive
 }

@@ -7,8 +7,8 @@
 import { cfg } from "../config.ts";
 import { insert, inSpan, rows, span } from "../ch.ts";
 import { upstream } from "../chain/upstream.ts";
-import { FLAP_PORTAL } from "../chain/constants.ts";
-import { decodeSwap, FLAP_BUY, FLAP_SELL, PONS_CURVE_BUY, PONS_CURVE_SELL, SWAP_METRIC, SWAP_PANCAKE_V3 } from "../chain/swaplog.ts";
+import { FLAP_PORTAL, HOODFUN_LAUNCHPAD } from "../chain/constants.ts";
+import { BAGS_BUY, BAGS_SELL, decodeSwap, FLAP_BUY, FLAP_SELL, HOODFUN_TRADE, PONS_CURVE_BUY, PONS_CURVE_SELL, SWAP_METRIC, SWAP_PANCAKE_V3 } from "../chain/swaplog.ts";
 import { resolvePools } from "../projector/pools.ts";
 import { derivePrices, type Only } from "../projector/prices.ts";
 import { deriveTrades } from "../projector/trades.ts";
@@ -19,9 +19,13 @@ const VENUES: Record<string, { topics: string[]; emitters: string; only: (pools:
   pancake: { topics: [SWAP_PANCAKE_V3], emitters: "", only: (pools) => ({ tag: "pancake", pools }) },
   // Flap's portal curves (2026-11-29, migration 043, which also makes their pools rows): venue 'curve' like Pons', so by pool
   flap: { topics: [FLAP_BUY, FLAP_SELL], emitters: `AND address = '${FLAP_PORTAL}'`, only: (pools) => ({ tag: "flap", pools }) },
+  // hood.fun's and Bags' curves (2026-11-29, migration 044): their pools rows come from the launches, so venue-repass
+  // (which re-reads those) runs first; a Bags curve is known by its pools row, as a Pons curve is
+  hoodfun: { topics: [HOODFUN_TRADE], emitters: `AND address = '${HOODFUN_LAUNCHPAD}'`, only: (pools) => ({ tag: "hoodfun", pools }) },
+  bags: { topics: [BAGS_BUY, BAGS_SELL], emitters: "AND address IN (SELECT pool FROM pools FINAL WHERE venue = 'curve')", only: (pools) => ({ tag: "bags", pools }) },
 };
 const venue = process.argv[2], v = VENUES[venue];
-if (!v || ((venue === "pancake" || venue === "flap") && !process.argv[4])) throw new Error("usage: venue-backfill.ts <curve|omm|pancake|flap> [from] [to] (pancake, flap: to required)");
+if (!v || (venue !== "curve" && venue !== "omm" && !process.argv[4])) throw new Error("usage: venue-backfill.ts <curve|omm|pancake|flap|hoodfun|bags> [from] [to] (to required but for curve and omm)");
 const up = upstream(cfg.upstreamHttp, { attempts: 4, timeoutMs: 60_000 });
 const CHUNK = 20_000; // ~35 min of chain
 const [lo] = await rows<{ b: string }>("SELECT min(number) AS b FROM raw_blocks");
@@ -58,7 +62,7 @@ for (let b = from; b <= to; b += CHUNK) {
   });
   await insert("ev_swaps", out, `${venue}-backfill:${b}-${e}`);
   const pools = [...new Set(out.map((s) => s.pool))];
-  if (venue !== "curve" && venue !== "flap" && pools.length) await resolvePools(up, up, b - 1, e, pools); // just these: every unknown v4 pool is a whole-chain getLogs
+  if ((venue === "omm" || venue === "pancake") && pools.length) await resolvePools(up, up, b - 1, e, pools); // just these: every unknown v4 pool is a whole-chain getLogs
   swaps += out.length;
   const only = v.only(pools);
   if (out.length) { prices += await derivePrices(b - 1, e, only); trades += await deriveTrades(b - 1, e, only); }

@@ -12,7 +12,7 @@
 // reads, with a test. v2 has no signed amounts, so its in/out pairs are stored
 // as in − out per token.
 import { toEventSelector } from "viem";
-import { FLAP_PORTAL, flapCurveId } from "./constants.ts";
+import { FLAP_PORTAL, HOODFUN_LAUNCHPAD, flapCurveId } from "./constants.ts";
 
 export const SWAP_V2 = toEventSelector("Swap(address,uint256,uint256,uint256,uint256,address)");
 export const SWAP_V3 = toEventSelector("Swap(address,address,int256,int256,uint160,uint128,int24)");
@@ -38,6 +38,25 @@ export const PONS_CURVE_SELL = "0x8113d738abdcb6b38357e9d53a54a7157861a09031b453
 export const FLAP_BUY = toEventSelector("TokenBought(uint256,address,address,uint256,uint256,uint256,uint256)");
 export const FLAP_SELL = toEventSelector("TokenSold(uint256,address,address,uint256,uint256,uint256,uint256)");
 
+// hood.fun's curves live inside its launchpad ("HoodCustomLaunchpad", Sourcify exact match), a curve's pool the same id
+// under it as Flap's under the portal: Trade(token indexed, trader indexed, isBuy, ethAmount, tokenAmount, fee,
+// virtualEthAfter, virtualTokensAfter). ethAmount is the trader's: what a buyer sent, fee included, or what a seller got,
+// net of the 1%. The price is the curve's own after the trade, virtual ETH per virtual token (both 18 decimals: the quote
+// is native ETH). Checked 2026-11-29 against 0x09b9566f… (sell: 38,966,900 tokens to the launchpad, 0.0980 ETH named, the
+// constant product's 0.0990 less 1%) and 0xaa1a2866… (buy: the 0.01 ETH sent, 3,207,005 tokens out). The launchpad's logs only.
+export const HOODFUN_TRADE = toEventSelector("Trade(address,address,bool,uint256,uint256,uint256,uint256,uint256)");
+
+// A Bags bonding curve (one BeaconProxy per token; both factories' curves emit these; "BagsBondingCurve", Sourcify exact
+// match of the first beacon's implementation 0x419890a2…): TokensBought(buyer indexed, recipient indexed, grossQuoteIn,
+// netQuoteIn, tokensOut, feeQuote, vaultFeeQuote, creatorFeeWETH, refundQuote, price, virtualTokenReserves,
+// virtualQuoteReserves), TokensSold(seller indexed, recipient indexed, tokensIn, grossQuoteOut, netQuoteToRecipient,
+// feeQuote, vaultFeeQuote, creatorFeeWETH, price, vToken, vQuote). The trader's amounts: gross in less the refund (the
+// source sends back what the graduation threshold has no room for), net out. price is the curve's after the trade:
+// virtual quote × 1e18 / virtual tokens, raw units. Checked 2026-11-29 against the legs of 0x8581f56a… (buy: 0.015 ETH
+// sent, 11,779,465 tokens out) and 0x44f3e28b… (sell: 13,858,084 tokens in, 0.02552 ETH out of 0.02604 gross).
+export const BAGS_BUY = toEventSelector("TokensBought(address,address,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256)");
+export const BAGS_SELL = toEventSelector("TokensSold(address,address,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256)");
+
 // Metric OMM (an oracle-priced bin market maker; ~35K swaps a day in 78 pools, 2026-10-31): Swap(sender, recipient,
 // details, amountDeltas, platformFees), amountDeltas packing amount0 (high 128 bits) and amount1 (low), both signed and
 // pool-side like v3's (MetricOmmPool.sol on Sourcify; checked against the Transfer legs of 0x88492ce2…, 2026-10-31).
@@ -54,7 +73,8 @@ export type SwapLog = {
   recipient: string | null;
   amount0: bigint;
   amount1: bigint;
-  /** null on v2: a pair has no price word. A Flap curve: its postPrice as a sqrt price over 18 quote decimals (above). */
+  /** null on v2: a pair has no price word. A Flap curve: its postPrice as a sqrt price over 18 quote decimals (above);
+   *  a hood.fun or Bags curve: its price after the trade as a sqrt price, raw quote per raw token. */
   sqrtPriceX96: bigint | null;
   liquidity: bigint | null;
   tick: number | null;
@@ -64,6 +84,8 @@ export type SwapLog = {
 
 const word = (hex: string, i: number) => hex.slice(64 * i, 64 * (i + 1));
 const uint = (w: string) => BigInt("0x" + w);
+/** A curve's price (quote per token) as a v3-style sqrt price word. */
+const sqrtX96 = (price: number) => BigInt(Math.round(Math.sqrt(price) * 2 ** 96));
 // ABI sign-extends every intN to 256 bits, so one rule decodes int24, int128 and int256.
 const int = (w: string) => { const v = uint(w); return v >= 1n << 255n ? v - (1n << 256n) : v; };
 const addr = (topic: string | undefined) => (topic ? "0x" + topic.slice(-40).toLowerCase() : "");
@@ -119,7 +141,26 @@ export function decodeSwap(log: { address: string; topics: string[]; data: strin
       return {
         venue: "curve", pool: flapCurveId("0x" + word(hex, 1).slice(24)), sender: who, recipient: who,
         amount0: buy ? -amount : amount, amount1: buy ? quote : -quote,
-        sqrtPriceX96: BigInt(Math.round(Math.sqrt(Number(uint(word(hex, 6))) / 1e18) * 2 ** 96)), liquidity: null, tick: null, fee: null,
+        sqrtPriceX96: sqrtX96(Number(uint(word(hex, 6))) / 1e18), liquidity: null, tick: null, fee: null,
+      };
+    }
+    if (t0 === HOODFUN_TRADE && log.address.toLowerCase() === HOODFUN_LAUNCHPAD) {
+      if (hex.length < 64 * 6 || log.topics.length < 3) return null;
+      const who = addr(log.topics[2]), buy = uint(word(hex, 0)) === 1n, eth = uint(word(hex, 1)), amount = uint(word(hex, 2));
+      return {
+        venue: "curve", pool: flapCurveId(addr(log.topics[1])), sender: who, recipient: who,
+        amount0: buy ? -amount : amount, amount1: buy ? eth : -eth,
+        sqrtPriceX96: sqrtX96(Number(uint(word(hex, 4))) / Number(uint(word(hex, 5)))), liquidity: null, tick: null, fee: null,
+      };
+    }
+    if (t0 === BAGS_BUY || t0 === BAGS_SELL) {
+      const buy = t0 === BAGS_BUY;
+      if (hex.length < 64 * (buy ? 10 : 9) || log.topics.length < 3) return null;
+      const tokens = uint(word(hex, buy ? 2 : 0)), quote = buy ? uint(word(hex, 0)) - uint(word(hex, 6)) : uint(word(hex, 2));
+      return {
+        venue: "curve", pool: log.address.toLowerCase(), sender: addr(log.topics[1]), recipient: addr(log.topics[2]),
+        amount0: buy ? -tokens : tokens, amount1: buy ? quote : -quote,
+        sqrtPriceX96: sqrtX96(Number(uint(word(hex, buy ? 7 : 6))) / 1e18), liquidity: null, tick: null, fee: null,
       };
     }
     return null;

@@ -59,7 +59,8 @@ export const FLAP_CURVE_BEACON = "0x62bae055f7d14eb73e333e6c2d31daac6c2f592e";
 // a v4 pool's is: the token left-padded to 32 bytes, manager and factory the portal (measured 2026-11-29: 5,693 launches
 // in 14 days, 99.8% quoted in native ETH; the portal's getTokenV2(token) gives the curve's reserve).
 export const flapCurveId = (token: string) => "0x" + "0".repeat(24) + token.slice(2).toLowerCase();
-/** The token of a Flap curve id, null for anything else (an address, a v4 poolId). */
+/** The token of a Flap curve id, null for anything else (an address, a v4 poolId). hood.fun's curves, inside its
+ *  launchpad as Flap's are inside the portal, use the same id (a token launches on one of them); pools.manager tells which. */
 export const flapCurveToken = (pool: string) => (pool.length === 66 && pool.startsWith("0x" + "0".repeat(24)) ? "0x" + pool.slice(26) : null);
 export const HOODFUN_LAUNCHPAD = "0x5fcc1df0dc020cf454e742e9a8ae2554c37a452c"; // "HoodCustomLaunchpad"
 

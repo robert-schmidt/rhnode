@@ -7,7 +7,7 @@
 //    A v4 pool paying native ETH logs no Transfer back (18.5K fills named the PoolManager as the buyer,
 //    2026-11-07), so an address that emitted a swap log in the tx is a pool too, never a buyer.
 import { RELAY_CONTRACTS, USDG, WETH } from "./constants.ts";
-import { PONS_CURVE_BUY, PONS_CURVE_SELL, SWAP_METRIC, SWAP_PANCAKE_V3, SWAP_V2, SWAP_V3, SWAP_V4 } from "./swaplog.ts";
+import { BAGS_BUY, BAGS_SELL, FLAP_BUY, FLAP_SELL, HOODFUN_TRADE, PONS_CURVE_BUY, PONS_CURVE_SELL, SWAP_METRIC, SWAP_PANCAKE_V3, SWAP_V2, SWAP_V3, SWAP_V4 } from "./swaplog.ts";
 
 export const RELAY_ROUTER = "0xb92fe925dc43a0ecde6c8b1a2709c170ec4fff4f"; // RelayRouterV3 — it hands the bought token to the buyer
 /** v3.2 router: found in our ingested txs 2026-10-29 (189 router txs in ~3 min vs 1 on V3); a 7,185-byte contract. */
@@ -19,7 +19,7 @@ const addr = (topic: string) => `0x${topic.slice(-40).toLowerCase()}`;
 const amount = (data: string): bigint => (data && data !== "0x" ? BigInt(data) : 0n);
 const usdg = USDG.toLowerCase(), weth = WETH.toLowerCase();
 
-const SWAPS = new Set([SWAP_V2, SWAP_V3, SWAP_V4, SWAP_PANCAKE_V3, SWAP_METRIC, PONS_CURVE_BUY, PONS_CURVE_SELL].map((t) => t.toLowerCase()));
+const SWAPS = new Set([SWAP_V2, SWAP_V3, SWAP_V4, SWAP_PANCAKE_V3, SWAP_METRIC, PONS_CURVE_BUY, PONS_CURVE_SELL, FLAP_BUY, FLAP_SELL, HOODFUN_TRADE, BAGS_BUY, BAGS_SELL].map((t) => t.toLowerCase()));
 const BURNS = new Set(["0x0000000000000000000000000000000000000000", "0x000000000000000000000000000000000000dead"]);
 /** Addresses that emitted a swap log: pools (the v4 PoolManager for every v4 pool). */
 const swappers = (logs: Log[]) => new Set(logs.filter((l) => SWAPS.has(l.topics?.[0]?.toLowerCase())).map((l) => l.address.toLowerCase()));

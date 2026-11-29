@@ -26,7 +26,7 @@
 import { parseAbi } from "viem";
 import { rows } from "./ch.ts";
 import { PROTOCOL } from "./chain/protocol.ts";
-import { FLAP_PORTAL, MULTICALL3, NATIVE_ETH, PONS_V2_MEME_HOOK, USDG, V4_STATE_VIEW, WETH, flapCurveId, flapCurveToken } from "./chain/constants.ts";
+import { FLAP_PORTAL, HOODFUN_LAUNCHPAD, MULTICALL3, NATIVE_ETH, PONS_V2_MEME_HOOK, USDG, V4_STATE_VIEW, WETH, flapCurveId, flapCurveToken } from "./chain/constants.ts";
 import { QUOTE_DECIMALS, sides } from "./projector/prices.ts";
 import { multicall, type Call } from "./projector/pools.ts";
 import type { Client } from "./chain/upstream.ts";
@@ -41,6 +41,8 @@ const MC3 = parseAbi(["function getEthBalance(address) view returns (uint256)"])
 // Flap's portal, per token (Sourcify-verified ABI; the struct is all static words, so it reads as a flat tuple): word 1 is
 // the quote the curve holds, 0 once the token went to a DEX
 const FLAP = parseAbi(["function getTokenV2(address) view returns (uint8, uint256, uint256, uint256, uint8, uint256, uint256)"]);
+// hood.fun's launchpad: a curve's state, word 2 its real ETH
+const HOODFUN = parseAbi(["function curves(address) view returns (uint128, uint128, uint128, uint128, address, uint48, bool, bool, uint16)"]);
 const V2 = parseAbi(["function getReserves() view returns (uint112, uint112, uint32)"]);
 // only the first two words: v3 forks disagree on the rest of slot0
 const V3 = parseAbi(["function slot0() view returns (uint160, int24)", "function liquidity() view returns (uint128)",
@@ -74,11 +76,16 @@ export async function official(t: string[]): Promise<Map<string, string>> {
     `SELECT DISTINCT tk, pool, toString(created_block) AS created_block FROM pools ARRAY JOIN [token0, token1] AS tk WHERE hooks = '${PONS_V2_MEME_HOOK}'
      AND tk IN {t:Array(String)} AND (token0 IN {t:Array(String)} OR token1 IN {t:Array(String)})`, { t: grad }))
     if (g.created_block === M.get(g.tk)?.block && !G.has(g.tk)) G.set(g.tk, g.pool);
+  // Bags (first factory): the v4 pool named at launch exists once the curve has migrated into it (28 of 5,040 on
+  // 2026-11-29); until then the market is the curve (a launch read before 2026-11-29 names none until it is re-read)
+  const bags = [...L.values()].filter((l) => l.source === "bags").map((l) => field(l.detail, "poolId")).filter(Boolean);
+  const live = new Set(bags.length ? (await rows<{ pool: string }>("SELECT DISTINCT pool FROM pools PREWHERE pool IN {p:Array(String)}", { p: bags })).map((r) => r.pool) : []);
   // Bags' second factory names no pool we trust at launch: such a token's market comes from its trades, like any token's.
   return new Map([...L.values()].filter((l) => l.source !== "bags" || field(l.detail, "poolId")).map((l) => [l.token,
     l.source === "pons-v2" ? (M.has(l.token) ? G.get(l.token) ?? "" : field(l.detail, "curve"))
-      : l.source === "bags" ? field(l.detail, "poolId")
-      : l.source === "flap" && !M.has(l.token) ? flapCurveId(l.token) // its curve in the portal until LaunchedToDEX names a pool
+      : l.source === "bags" ? (live.has(field(l.detail, "poolId")) ? field(l.detail, "poolId") : field(l.detail, "curve") || field(l.detail, "poolId"))
+      // Flap, hood.fun: the token's curve inside the portal / launchpad until a migration names a pool
+      : (l.source === "flap" || l.source === "hood-fun") && !M.has(l.token) ? flapCurveId(l.token)
       : field(M.get(l.token)?.detail, "pool")]));
 }
 const BAND = 92_103, MAX_TICK = 887_272; // ln(10,000) / ln(1.0001) ticks each side
@@ -97,7 +104,7 @@ async function eth(): Promise<number | null> {
 const pct = (a: bigint, of: bigint) => (of > 0n ? Number((a * 1_000_000n) / of) / 10_000 : null);
 const sum = (xs: bigint[]) => xs.reduce((a, b) => a + b, 0n);
 
-type Pool = { token: string; pool: string; venue: string; v24: number; raw24: number; v: number; verified: number; official: number; token0: string; token1: string; created_block: string; spacing: number };
+type Pool = { token: string; pool: string; venue: string; v24: number; raw24: number; v: number; verified: number; official: number; token0: string; token1: string; created_block: string; spacing: number; manager?: string };
 type Mid = { price: number | null; liquidityUsd: number | null; quoteUsd: number | null; kind: "reserves" | "active" | "curve" | "balances"; balancesUsd: number | null };
 
 /** PURE. Price (quote per token, human units) and liquidity from a pool's state at the tip. */
@@ -158,7 +165,7 @@ const ticks = new Map<string, { at: number; tick: number; lo: number; hi: number
 const mc = (up: Up, cs: Call[]) => Promise.all(Array.from({ length: Math.ceil(cs.length / 500) }, (_, i) => cs.slice(i * 500, i * 500 + 500))
   .map((c) => multicall(up, c).catch(() => c.map(() => null)))).then((r) => r.flat());
 
-type Tip = { pool: string; venue: string; token0: string; token1: string; spacing: number };
+type Tip = { pool: string; venue: string; token0: string; token1: string; spacing: number; manager?: string };
 // multicall answers: a tuple (getReserves, slot0, getSlot0) or a bigint (liquidity, balanceOf), undefined on failure
 type Raw = (readonly bigint[] & bigint) | undefined;
 type State = { w: (k: number) => Raw; band?: [number, number] };
@@ -185,8 +192,9 @@ async function tipState(up: Up, ps: (Tip & { quote: string })[]): Promise<Map<st
     if (slots.has(p.pool)) continue;
     slots.set(p.pool, calls.length);
     if (p.venue === "v2") calls.push({ target: p.pool, abi: V2, fn: "getReserves" });
-    else if (p.venue === "curve") { const q = p.quote, ft = flapCurveToken(p.pool); // a Flap curve is an id inside the portal, not an address
-      calls.push(ft ? { target: FLAP_PORTAL, abi: FLAP, fn: "getTokenV2", args: [ft] }
+    else if (p.venue === "curve") { const q = p.quote, ft = flapCurveToken(p.pool); // a Flap or hood.fun curve is an id inside the portal / launchpad, not an address
+      calls.push(ft && p.manager === HOODFUN_LAUNCHPAD ? { target: HOODFUN_LAUNCHPAD, abi: HOODFUN, fn: "curves", args: [ft] }
+        : ft ? { target: FLAP_PORTAL, abi: FLAP, fn: "getTokenV2", args: [ft] }
         : q === NATIVE_ETH || !q ? { target: MULTICALL3, abi: MC3, fn: "getEthBalance", args: [p.pool] } : { target: q, abi: ERC20, fn: "balanceOf", args: [p.pool] }); }
     else if (p.venue === "omm") calls.push({ target: p.token0, abi: ERC20, fn: "balanceOf", args: [p.pool] }, { target: p.token1, abi: ERC20, fn: "balanceOf", args: [p.pool] });
     else if (p.venue === "v3") calls.push({ target: p.pool, abi: V3, fn: "slot0" }, { target: p.pool, abi: V3, fn: "liquidity" },
@@ -194,7 +202,7 @@ async function tipState(up: Up, ps: (Tip & { quote: string })[]): Promise<Map<st
     else calls.push({ target: V4_STATE_VIEW, abi: SV, fn: "getSlot0", args: [p.pool] }, { target: V4_STATE_VIEW, abi: SV, fn: "getLiquidity", args: [p.pool] });
   }
   const res = await mc(up, calls);
-  for (const p of ps) if (p.venue === "curve" && flapCurveToken(p.pool)) { const i = slots.get(p.pool)!, r = res[i] as readonly bigint[] | null; res[i] = r ? r[1] : null; }
+  for (const p of ps) if (p.venue === "curve" && flapCurveToken(p.pool)) { const i = slots.get(p.pool)!, r = res[i] as readonly bigint[] | null; res[i] = r ? r[p.manager === HOODFUN_LAUNCHPAD ? 2 : 1] : null; }
   const at = (pool: string, k: number) => (res[slots.get(pool)! + k] ?? undefined) as Raw;
 
   // v3/v4: the tick bitmap words around the price, then the liquidityNet of every initialized tick found in the band.
@@ -312,7 +320,7 @@ export async function choosePools(choose: string[], cv: [{ token: string; pool: 
   const ps = [...new Set(c.map((x) => x.pool))], P = new Map<string, Omit<Pool, "token" | "v24" | "raw24" | "v" | "official">>();
   // parameters travel in the URL: chunks of 500 pools (~35 KB)
   for (const r of (await Promise.all(Array.from({ length: Math.ceil(ps.length / 500) }, (_, i) => rows<Omit<Pool, "token" | "v24" | "raw24" | "v" | "official">>(
-    `SELECT pool, toString(venue) AS venue, verified, token0, token1, toString(created_block) AS created_block, tick_spacing AS spacing FROM pools FINAL
+    `SELECT pool, toString(venue) AS venue, verified, token0, token1, toString(created_block) AS created_block, tick_spacing AS spacing, manager FROM pools FINAL
      PREWHERE pool IN {p:Array(String)} WHERE ok = 1 AND (token0 IN {t:Array(String)} OR token1 IN {t:Array(String)})`, { p: ps.slice(i * 500, i * 500 + 500), t: choose })))).flat()) P.set(r.pool, r);
   const n = new Map(vols.map((x) => [`${x.token} ${x.pool}`, x]));
   const best = new Map<string, Pool>();

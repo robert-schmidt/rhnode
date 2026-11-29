@@ -3,8 +3,8 @@
 // the sign-extension is the part that is easy to get silently wrong.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { decodeSwap, SWAP_V2, SWAP_V3, SWAP_V4, SWAP_PANCAKE_V3, SWAP_METRIC, PONS_CURVE_BUY, PONS_CURVE_SELL, FLAP_BUY, FLAP_SELL } from "./swaplog.ts";
-import { FLAP_PORTAL, flapCurveId, flapCurveToken } from "./constants.ts";
+import { decodeSwap, SWAP_V2, SWAP_V3, SWAP_V4, SWAP_PANCAKE_V3, SWAP_METRIC, PONS_CURVE_BUY, PONS_CURVE_SELL, FLAP_BUY, FLAP_SELL, HOODFUN_TRADE, BAGS_BUY, BAGS_SELL } from "./swaplog.ts";
+import { FLAP_PORTAL, HOODFUN_LAUNCHPAD, flapCurveId, flapCurveToken } from "./constants.ts";
 
 const w = (n: bigint) => (n < 0n ? (1n << 256n) + n : n).toString(16).padStart(64, "0");
 const topicAddr = (a: string) => "0x" + a.slice(2).padStart(64, "0");
@@ -84,4 +84,49 @@ test("Flap portal curve: the buy of 0x695d9e5e… and the sell of 0x6a56cda6… 
   assert.equal(decodeSwap({ address: FLAP_PORTAL, topics: [FLAP_BUY], data: "0x000000000000000000000000000000000000000000000000000000006b0bcc150000000000000000000000005008d414eb3880a131e212b1092e513a1b647777000000000000000000000000e8852602f84e04e284286d8db01a41edd0ccefb0000000000000000000000000000000000000000000000ba2372b0b0aa5f9214600000000000000000000000000000000000000000000000000005a7ea627b800000000000000000000000000000000000000000000000000000000e7aa9f1e000000000000000000000000000000000000000000000000000000000067a365c1".slice(0, 2 + 64 * 6) }), null);
   assert.equal(flapCurveToken(TOKEN), null);
   assert.equal(flapCurveToken("0x" + "ab".repeat(32)), null); // a v4 poolId
+});
+
+const price = (sqrt: bigint | null) => (Number(sqrt) / 2 ** 96) ** 2;
+
+test("hood.fun curve: the sell of 0x09b9566f… and the buy of 0xaa1a2866… (real logs): the trader's ETH, the curve's price after", () => {
+  assert.equal(HOODFUN_TRADE, "0x2c76e7a47fd53e2854856ac3f0a5f3ee40d15cfaa82266357ea9779c486ab9c3"); // as observed
+  const T1 = "0x11cf7dc7bbb7b4e331cd5688d02b71abec88600d", A1 = "0x1d626ce78f4302fccf16891873e63d57c7f6d5cf";
+  const data = (...ws: bigint[]) => "0x" + ws.map(w).join("");
+  const sell = decodeSwap({ address: HOODFUN_LAUNCHPAD, topics: [HOODFUN_TRADE, topicAddr(T1), topicAddr(A1)],
+    data: data(0n, 98009759544891032n, 38966900000000000000000000n, 989997571160515n, 2810000242883948453n, 1144999901031282227569611550n) })!;
+  assert.equal(sell.pool, flapCurveId(T1));
+  assert.equal(sell.sender, A1);
+  assert.equal(sell.amount0, 38966900000000000000000000n); // tokens into the launchpad (the Transfer leg)
+  assert.equal(sell.amount1, -98009759544891032n); // ETH to the seller, net of the 1%
+  assert.ok(Math.abs(price(sell.sqrtPriceX96) / (2.810000242883948453 / 1144999901.031282227569611550) - 1) < 1e-9);
+  const T2 = "0xa9cb25ad4d5aeb60cf2969b393cfb106320c600d", A2 = "0xe2ce2ee20dab829db397b047fa4afae153a34833";
+  const buy = decodeSwap({ address: HOODFUN_LAUNCHPAD, topics: [HOODFUN_TRADE, topicAddr(T2), topicAddr(A2)],
+    data: data(1n, 10000000000000000n, 3207005237457493110644727n, 100000000000000n, 3156500000000000000n, 1019309361634722002217646124n) })!;
+  assert.equal(buy.amount0, -3207005237457493110644727n); // tokens out (the Transfer leg)
+  assert.equal(buy.amount1, 10000000000000000n); // the 0.01 ETH sent
+  // only the launchpad's own log: the pool id comes from a topic anyone can write
+  assert.equal(decodeSwap({ address: POOL, topics: [HOODFUN_TRADE, topicAddr(T2), topicAddr(A2)], data: data(1n, 1n, 1n, 0n, 1n, 1n) }), null);
+});
+
+test("Bags curve: the buy of 0x8581f56a… and the sell of 0x44f3e28b… (real logs): gross in less the refund, net out, the price word", () => {
+  assert.equal(BAGS_BUY, "0x6d9c6fad0db13f6f7fca7124777996deaeb1949d0750a4874c18611ff5d436b9"); // as observed
+  assert.equal(BAGS_SELL, "0x813ea2e4b7710a4562c34494d61d6e80fd2ba5105790f740fdcbf64f8b05b80d");
+  const data = (...ws: bigint[]) => "0x" + ws.map(w).join("");
+  const C1 = "0x3236be8188e3bf538afb970cdc5e445f780ddec3", B = "0xf0f545d30ffead691fdfec1520f4bdf572fc5348";
+  const words = [15000000000000000n, 14700000000000000n, 11779465442676648427158855n, 300000000000000n, 112500000000000n, 150000000000000n, 0n, 1262178458n, 1032008413345202139451629024n, 1302578787878787878n];
+  const buy = decodeSwap({ address: C1, topics: [BAGS_BUY, topicAddr(B), topicAddr(B)], data: data(...words) })!;
+  assert.equal(buy.venue, "curve");
+  assert.equal(buy.pool, C1);
+  assert.equal(buy.amount0, -11779465442676648427158855n); // tokens out (the Transfer leg)
+  assert.equal(buy.amount1, 15000000000000000n); // the 0.015 ETH sent, the 2% fee included
+  assert.ok(Math.abs(price(buy.sqrtPriceX96) / 1.262178458e-9 - 1) < 1e-9);
+  // a buy that fills the curve gets the rest back: the trader paid gross less the refund
+  const over = words.slice(); over[6] = 5000000000000000n;
+  assert.equal(decodeSwap({ address: C1, topics: [BAGS_BUY, topicAddr(B), topicAddr(B)], data: data(...over) })!.amount1, 10000000000000000n);
+  const C2 = "0x5b0b47f88ef1a733f12309c6be73aa31f5dc6b3c", R = "0x9689992f5b5c09447f15906d8d11214944488341";
+  const sell = decodeSwap({ address: C2, topics: [BAGS_SELL, topicAddr(R), topicAddr(R)],
+    data: data(13858083984961145670949538n, 26037214036253833n, 25516469755528757n, 520744280725076n, 130186070181269n, 390558210543807n, 1848315748n, 852816388808228561742960601n, 1576273962106266257n) })!;
+  assert.equal(sell.amount0, 13858083984961145670949538n); // tokens in (the Transfer leg)
+  assert.equal(sell.amount1, -25516469755528757n); // net to the recipient
+  assert.ok(Math.abs(price(sell.sqrtPriceX96) / 1.848315748e-9 - 1) < 1e-9);
 });

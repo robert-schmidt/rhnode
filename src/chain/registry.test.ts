@@ -10,8 +10,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { decodeChainLog, registryEntries, tokenSideOf, type RawLog } from "./registry.ts";
-import { WETH } from "./constants.ts";
+import { curvePool, decodeChainLog, registryEntries, tokenSideOf, type RawLog } from "./registry.ts";
+import { NATIVE_ETH, WETH, flapCurveId } from "./constants.ts";
 
 const fixtures = JSON.parse(readFileSync(new URL("./fixtures/logs.json", import.meta.url), "utf8")) as Record<string, RawLog[]>;
 
@@ -81,4 +81,17 @@ test("tokenSideOf picks the non-quote side and refuses non-quote pools", () => {
   assert.deepEqual(tokenSideOf(WETH, t), { token: t, quote: WETH });
   // Two random tokens: not a launch — we do not invent memecoins.
   assert.equal(tokenSideOf(t, "0x2222222222222222222222222222222222222222"), null);
+});
+
+test("curvePool: a hood.fun or Bags launch (real logs) names the curve its trades are priced on", () => {
+  const ev = (k: string) => decodeChainLog(fixtures[k][0])!.event;
+  const h = ev("hoodfun_TokenCreated"), b1 = ev("bags_TokenCreated"), b2 = ev("bags2_TokenCreated");
+  assert.ok(h.kind === "launch" && b1.kind === "launch" && b2.kind === "launch");
+  assert.deepEqual(curvePool(h), { pool: flapCurveId(h.token), quote: NATIVE_ETH }); // an id under the launchpad
+  assert.match(b1.curve!, /^0x[0-9a-f]{40}$/); // the first factory's event names the curve in a topic
+  assert.deepEqual(curvePool(b1), { pool: b1.curve, quote: NATIVE_ETH });
+  // the second factory's: its quote token, native ETH when that is WETH (the curve takes and pays ETH)
+  assert.deepEqual(curvePool(b2), { pool: b2.curve, quote: b2.pairToken === WETH ? NATIVE_ETH : b2.pairToken });
+  assert.equal(curvePool(ev("ponsv2_TokenLaunched")), null); // its row comes from kept_launches
+  assert.equal(curvePool(ev("flap_TokenCreated")), null); // its row comes from TokenQuoteSet
 });

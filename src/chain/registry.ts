@@ -26,6 +26,7 @@ import {
   UNIV3_FACTORY,
   UNIV4_POOL_MANAGER,
   V3LAUNCH_FACTORY,
+  NATIVE_ETH,
   WETH,
   flapCurveId,
   lc,
@@ -33,6 +34,17 @@ import {
 
 /** curve: a launchpad's bonding curve named by an event of its own (Flap's portal curves; a Pons curve's row comes from its launch). */
 export type PoolKind = "v2" | "v3" | "v4" | "curve";
+
+/** The curve a launch starts on, when its trades are priced by the curve's own events (swaplog.ts HOODFUN_TRADE, BAGS_*):
+ *  the launch makes the curve's pools row (ingest decode.ts registryRow), token0 the token and token1 the quote. hood.fun's
+ *  is an id under its launchpad, quoted in native ETH. A Bags curve is its own contract; one quoted in WETH takes and
+ *  pays native ETH and wraps only the fees (realQuoteReserves = its ETH balance, no WETH, on 3 curves of both factories,
+ *  2026-11-29), so its quote is native ETH. Pons v2's row comes from kept_launches (migration 022), Flap's from TokenQuoteSet. */
+export const curvePool = (ev: ChainEvent): { pool: string; quote: string } | null =>
+  ev.kind !== "launch" ? null
+    : ev.source === "hood-fun" ? { pool: flapCurveId(ev.token), quote: NATIVE_ETH }
+    : ev.source === "bags" && ev.curve ? { pool: ev.curve, quote: !ev.pairToken || ev.pairToken === WETH ? NATIVE_ETH : ev.pairToken }
+    : null;
 
 /** A normalized chain event — what the ingest layer consumes. */
 export type ChainEvent =
@@ -238,6 +250,7 @@ const entries: Entry[] = [
       source: "bags",
       token: s(a.token),
       deployer: s(a.creator),
+      curve: s(a.curve),
       poolId: String(a.poolId),
       poolKind: "v4",
       name: String(a.name ?? ""),

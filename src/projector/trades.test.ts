@@ -47,7 +47,7 @@ test("a sender with two userOps in one bundle: one trade per token, netted over 
 
 test("a swap without a price still makes the trade, worth unknown", () => {
   const OTHER = "0x2222222222222222222222222222222222222222";
-  const legs = unpricedLegs({ venue: "v2", a0: "-500", a1: "40", sqrt: "0", token0: TOKEN, token1: OTHER, log_index: 3 });
+  const legs = unpricedLegs({ venue: "v2", pool: POOL, a0: "-500", a1: "40", sqrt: "0", token0: TOKEN, token1: OTHER, log_index: 3 });
   assert.deepEqual(legs.map((l) => [l.token, l.token_delta, l.usd]), [[TOKEN, "500", null], [OTHER, "-40", null]]);
   const t = tradesOfTx(A, [tr(1, OTHER, A, POOL, 40n), tr(2, TOKEN, POOL, A, 500n)], legs, []);
   assert.deepEqual(t, [
@@ -55,5 +55,5 @@ test("a swap without a price still makes the trade, worth unknown", () => {
     { wallet: A, token: OTHER, amount: -40n, usd: null, eth: null, via: "swap" },
   ]);
   // a WETH/USDG-style pool of two quote assets has no token legs
-  assert.deepEqual(unpricedLegs({ venue: "v2", a0: "1", a1: "-1", sqrt: "0", token0: WETH, token1: USDG, log_index: 1 }), []);
+  assert.deepEqual(unpricedLegs({ venue: "v2", pool: POOL, a0: "1", a1: "-1", sqrt: "0", token0: WETH, token1: USDG, log_index: 1 }), []);
 });
