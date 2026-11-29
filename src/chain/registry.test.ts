@@ -90,6 +90,9 @@ test("curvePool: a hood.fun or Bags launch (real logs) names the curve its trade
   assert.deepEqual(curvePool(h), { pool: flapCurveId(h.token), quote: NATIVE_ETH }); // an id under the launchpad
   assert.match(b1.curve!, /^0x[0-9a-f]{40}$/); // the first factory's event names the curve in a topic
   assert.deepEqual(curvePool(b1), { pool: b1.curve, quote: NATIVE_ETH });
+  const b0 = ev("bags0_TokenCreated"); // the earliest factory: RODROHOOD, whose curve's trades had no pools row
+  assert.ok(b0.kind === "launch" && b0.source === "bags" && b0.symbol === "RODROHOOD");
+  assert.deepEqual(curvePool(b0), { pool: "0x1d0012283da65d267e111f2fd7d3c3f0155d5b17", quote: NATIVE_ETH });
   // the second factory's: its quote token, native ETH when that is WETH (the curve takes and pays ETH)
   assert.deepEqual(curvePool(b2), { pool: b2.curve, quote: b2.pairToken === WETH ? NATIVE_ETH : b2.pairToken });
   assert.equal(curvePool(ev("ponsv2_TokenLaunched")), null); // its row comes from kept_launches

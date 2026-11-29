@@ -21,7 +21,7 @@ const hex = (n: number) => "0x" + n.toString(16);
 const PADS: Record<string, { address?: string; reg: string[]; launches?: boolean }> = {
   flap: { address: FLAP_PORTAL, reg: ["0x3ceb902d3c555c21c3415b6aa839104b18e4825b2f8324011ff979089a507a8c"] },
   hoodfun: { address: HOODFUN_LAUNCHPAD, reg: ["0x91de26bc430b3a4f1d6cfb11d72f2e5ca75d7622d37b2a88a8998ec28e747a11"] },
-  bags: { reg: ["0x643b3b606052cbadac2f906ad0b462da99eda2a1d4f824d315d7f6edd3e4cced", "0x7abc18474707e0197bbf0490f17efabb6cb1080b3aad906fc0e33d533b3f30b9"], launches: true },
+  bags: { reg: ["0xf14df69f42401aca6b8db1f415b9c18809e05ea2ef9aa7ee50a47bc6c2f9c6ff", "0x643b3b606052cbadac2f906ad0b462da99eda2a1d4f824d315d7f6edd3e4cced", "0x7abc18474707e0197bbf0490f17efabb6cb1080b3aad906fc0e33d533b3f30b9"], launches: true },
 };
 const TOPICS = { curve: [PONS_CURVE_BUY, PONS_CURVE_SELL], omm: [SWAP_METRIC], pancake: [SWAP_PANCAKE_V3], flap: [FLAP_BUY, FLAP_SELL, ...PADS.flap.reg],
   hoodfun: [HOODFUN_TRADE, ...PADS.hoodfun.reg], bags: [BAGS_BUY, BAGS_SELL, ...PADS.bags.reg] } as const;

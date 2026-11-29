@@ -66,7 +66,11 @@ export const HOODFUN_LAUNCHPAD = "0x5fcc1df0dc020cf454e742e9a8ae2554c37a452c"; /
 
 /** Every launchpad/factory address we know — protocol custody, never a
  *  stakeholder. One list so the scanner and read-path exclusions agree. */
-export const LAUNCHPAD_ADDRS = () => [HOODFUN_LAUNCHPAD, FLAP_PORTAL, PONS_V1_FACTORY, PONS_V2_FACTORY, BAGS_FACTORY, BAGS_FACTORY_V2, NOXA_FACTORY, UERC20_FACTORY, V3LAUNCH_FACTORY, TRADERBOOK_PAD];
+export const LAUNCHPAD_ADDRS = () => [HOODFUN_LAUNCHPAD, FLAP_PORTAL, PONS_V1_FACTORY, PONS_V2_FACTORY, BAGS_FACTORY_V0, BAGS_FACTORY, BAGS_FACTORY_V2, NOXA_FACTORY, UERC20_FACTORY, V3LAUNCH_FACTORY, TRADERBOOK_PAD];
+// Bags' earliest factory ("BagsFactory", Sourcify exact match): 310 launches, blocks 6,357,918-9,722,618 (2026-07-10 to
+// 07-14, counted on our node 2026-11-29), then replaced by the next one. Its curves are minimal proxies of the same
+// BagsBondingCurve code (0xa84725b1…), so they emit the same trade events.
+export const BAGS_FACTORY_V0 = "0x46ad6f53a3c26c8027826e2104cf0595b7b24d40";
 export const BAGS_FACTORY = "0xe8cc4431adf8b5a847c113ef0c6af9043219cb37"; // ERC1967Proxy → impl "BagsFactory" 0x7dfa0131…
 // Bags' second factory (VERSION() "3.0.0", same owner; live since block 54,594,936): its own hook, vault and curve beacon,
 // curves quoted in WETH or a stock token. Its TokenCreated differs from the first factory's (quote token, fees, threshold).
@@ -125,7 +129,7 @@ export const INFRA_WALLETS = new Set(
     WETH, USDG, NATIVE_ETH,
     SWAP_ROUTER_V3, QUOTER_V2, UNIVERSAL_ROUTER, V2_ROUTER, PERMIT2,
     UNIV4_POOL_MANAGER, UERC20_FACTORY,
-    PONS_V1_FACTORY, PONS_V2_FACTORY, NOXA_FACTORY, FLAP_PORTAL, HOODFUN_LAUNCHPAD, BAGS_FACTORY, BAGS_FACTORY_V2, V3LAUNCH_FACTORY, TRADERBOOK_PAD,
+    PONS_V1_FACTORY, PONS_V2_FACTORY, NOXA_FACTORY, FLAP_PORTAL, HOODFUN_LAUNCHPAD, BAGS_FACTORY_V0, BAGS_FACTORY, BAGS_FACTORY_V2, V3LAUNCH_FACTORY, TRADERBOOK_PAD,
     // The v4 hooks themselves hold tokens: the Pons v2 hook takes a 2–4% swap
     // fee in-kind and sweeps it, which on a token page's tape looked like the
     // hook selling 49,740 ETERNAL (observed 2026-09-14). It is the fee, not a

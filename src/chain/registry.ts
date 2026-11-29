@@ -11,6 +11,7 @@
 import { decodeEventLog, parseAbiItem, toEventSelector, type AbiEvent } from "viem";
 import {
   BAGS_FACTORY,
+  BAGS_FACTORY_V0,
   BAGS_FACTORY_V2,
   BAGS_V4_HOOK,
   FLAP_PORTAL,
@@ -245,6 +246,29 @@ const entries: Entry[] = [
       "event TokenCreated(address indexed token, address indexed curve, address indexed creator, address feeShare, address partner, bytes32 poolId, string name, string symbol, string metadataURI)",
     ) as AbiEvent,
     observed: "live factory logs (fixtures) — event was UNKNOWN in providers.md; resolved from impl ABI 0x7dfa0131…",
+    normalize: (a) => ({
+      kind: "launch",
+      source: "bags",
+      token: s(a.token),
+      deployer: s(a.creator),
+      curve: s(a.curve),
+      poolId: String(a.poolId),
+      poolKind: "v4",
+      name: String(a.name ?? ""),
+      symbol: String(a.symbol ?? ""),
+      metadataUri: String(a.metadataURI ?? ""),
+    }),
+  },
+
+  // Bags' earliest factory (constants.ts BAGS_FACTORY_V0): the first factory's event without the partner
+  {
+    key: "bags0:TokenCreated",
+    address: BAGS_FACTORY_V0,
+    topic0: "0xf14df69f42401aca6b8db1f415b9c18809e05ea2ef9aa7ee50a47bc6c2f9c6ff",
+    abi: parseAbiItem(
+      "event TokenCreated(address indexed token, address indexed curve, address indexed creator, address feeShare, bytes32 poolId, string name, string symbol, string metadataURI)",
+    ) as AbiEvent,
+    observed: "the factory's logs on our node, 2026-11-29 (fixture); ABI from Sourcify",
     normalize: (a) => ({
       kind: "launch",
       source: "bags",
