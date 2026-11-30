@@ -153,8 +153,15 @@ test("a gated explorer: the home page is open with EXPLORER_OPEN=home, a pass ma
     cfg.explorer.open.add("cached");
     assert.equal((await get("/block/nope")).status, 404);
     assert.equal((await get("/tx/0x" + "ab".repeat(32))).headers.get("location"), "/access"); // not rendered: still gated
+    // /access names the pass site as the second free way in, only while it is set and passes are on
+    assert.ok(!(await (await get("/access")).text()).includes("Two free ways in"));
+    (cfg.explorer as { passSite: { text: string; url: string } | null }).passSite = { text: "partner.example", url: "https://partner.example" };
+    const two = await (await get("/access")).text();
+    assert.ok(two.includes("Two free ways in") && two.includes('href="https://partner.example"') && two.includes("Get a token"));
+    cfg.explorer.passes.clear();
+    assert.ok(!(await (await get("/access")).text()).includes("Two free ways in"));
   } finally {
-    srv.close(); (cfg.explorer as { secret: string }).secret = was;
+    srv.close(); (cfg.explorer as { secret: string }).secret = was; (cfg.explorer as { passSite: unknown }).passSite = null;
     cfg.explorer.open.clear(); cfg.explorer.passes.clear(); cfg.api.keys.delete("key-1");
   }
 });

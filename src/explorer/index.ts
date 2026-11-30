@@ -197,6 +197,7 @@ async function form(req: http.IncomingMessage): Promise<URLSearchParams> {
 }
 
 function accessPage(code: string, o: { error?: string; token?: string; login?: string | null } = {}): Html {
+  const site = cfg.explorer.passes.size ? cfg.explorer.passSite : null; // the second way in exists only while passes do
   const issue = `${REPO}/issues/new?title=${encodeURIComponent("Explorer access")}&body=${encodeURIComponent(`${CODE_PREFIX}${code}\n\nWhat will you use the explorer for? (optional)`)}`;
   return html`<h1>Explorer access</h1>
 ${o.error ? html`<p class="bad">${o.error}</p>` : ""}
@@ -206,6 +207,11 @@ ${o.token ? html`<div class="note"><p class="ok">Welcome, @${o.login}: this brow
     : o.login ? html`<p class="ok">This browser has access (@${o.login}). <a href="/">Open the explorer →</a></p>` : ""}
 <p>The explorer is free: Robinhood Chain read straight from our own node and index. Access tokens keep it fast for everyone.${cfg.explorer.open.has("home") ? html` The <a href="/">home page</a> with its live feed and charts, and <a href="/about">what runs it</a>, are open without one.` : ""}</p>
 ${o.login || o.token ? "" : html`<p class="muted small">Why sign in? It costs nothing but two clicks${cfg.explorer.requireStar ? " (a star and an issue)" : ""}. ${cfg.explorer.requireStar ? "Stars help this open-source project get noticed, and keeping" : "Keeping"} the explorer behind a light gate rather than fully public keeps it fast for everyone who uses it.</p>`}
+${site ? html`<h2>Two free ways in</h2>
+<ol class="steps">
+<li>A token of your own: the GitHub steps below${cfg.explorer.requireStar ? " (a star and an issue)" : " (an issue)"}.</li>
+<li>An account on <a href="${site.url}" rel="noopener" target="_blank">${site.text}</a>: open any explorer link from there, and this browser is let in for 30 days, no token needed.</li>
+</ol>` : ""}
 <h2>Get a token</h2>
 <ol class="steps">
 ${cfg.explorer.requireStar ? html`<li>Star the repository <a href="${REPO}" rel="noopener" target="_blank">${REPO_NAME}</a>.</li>` : ""}

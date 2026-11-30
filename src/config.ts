@@ -4,6 +4,8 @@
 const env = process.env;
 const profile = (env.PROFILE ?? "lite") as "lite" | "full";
 if (profile !== "lite" && profile !== "full") throw new Error(`PROFILE must be lite|full, got ${profile}`);
+/** "text|https://url" → a link, or null when unset or malformed (the explorer's credit and pass site). */
+const link = (v?: string) => { const c = (v ?? "").split("|"); return c.length === 2 && /^https:\/\/[^\s"<>]+$/.test(c[1]) ? { text: c[0], url: c[1] } : null; };
 
 const preset = {
   lite: { scope: "watched", traces: "off", ttlDays: 3 },
@@ -77,7 +79,10 @@ export const cfg = {
     /** Optional favicon: a PNG/SVG/GIF/WebP file path in the container; /favicon.ico answers 204 when unset. */
     favicon: env.EXPLORER_FAVICON ?? "",
     /** Optional footer credit, "text|https://url" (e.g. who the deployment is run for); none when unset. */
-    credit: ((c) => (c.length === 2 && /^https:\/\/[^\s"<>]+$/.test(c[1]) ? { text: c[0], url: c[1] } : null))((env.EXPLORER_CREDIT ?? "").split("|")),
+    credit: link(env.EXPLORER_CREDIT),
+    /** Optional, with passes: the site whose signed-in users come in by a pass, "name|https://url", named on /access as
+     *  the second free way in; none when unset. */
+    passSite: link(env.EXPLORER_PASS_SITE),
     /** Optional: a GitHub token (no scopes) lifts the keyless 60 requests/h. Never logged. */
     githubToken: env.GITHUB_TOKEN ?? "",
     /** On a gated explorer, what needs no token: `home` (the home page, its live feed and charts, /about) and/or
