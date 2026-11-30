@@ -9,7 +9,8 @@
   window.dataLayer = window.dataLayer || [];
   window.gtag = function () { window.dataLayer.push(arguments); };
   window.gtag("js", new Date());
-  window.gtag("config", id);
+  // a shell page ("Loading") counts its view once filled in, under its real title (below)
+  window.gtag("config", id, document.getElementById("fill") ? { send_page_view: false } : {});
 })();
 // The search box: what the text is (a block, a tx, an address, a token's name) as it's typed or pasted, in a box under it.
 // Only an address asks the server (/hint/<address>, cached 60 s), whether it's a token, a contract or a wallet.
@@ -199,11 +200,13 @@ const feed = () => {
       if (!main) throw new Error(String(r.status));
       if (r.redirected) history.replaceState(null, "", r.url);
       document.title = doc.title;
+      window.gtag?.("event", "page_view", { page_title: doc.title, page_location: location.href });
       document.querySelector("main").replaceWith(document.importNode(main, true));
       const re = doc.querySelector("head > meta[http-equiv=refresh]"); // a page that refreshes itself (an address still indexing)
       if (re) setTimeout(() => location.reload(), (parseInt(re.content, 10) || 60) * 1000);
       if (location.hash) document.getElementById(decodeURIComponent(location.hash.slice(1)))?.scrollIntoView();
     } catch {
+      window.gtag?.("event", "page_view", { page_location: location.href });
       fill.replaceChildren(Object.assign(document.createElement("p"), { className: "bad", textContent: "This page didn't load. Try again in a moment." }));
       return;
     }
