@@ -10,7 +10,8 @@ import { about, address, block, early, hint, home, l1State, live, notFound, sear
 import { chainCharts, RANGES, type Range } from "./charts.ts";
 
 const SECURITY = {
-  "content-security-policy": "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+  // with EXPLORER_GA, Google Analytics' hosts too (gtag.js, and where it sends hits); live.js starts it, no inline script
+  "content-security-policy": ((g) => `default-src 'none'; style-src 'self'; script-src 'self'${g ? " https://www.googletagmanager.com" : ""}; connect-src 'self'${g ? " https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com" : ""}; img-src 'self' data:${g ? " https://*.google-analytics.com https://*.googletagmanager.com" : ""}; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`)(cfg.explorer.ga),
   "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "x-frame-options": "DENY",
 };
 const HASH = /^0x[0-9a-fA-F]{64}$/, ADDR = /^0x[0-9a-fA-F]{40}$/, NUM = /^\d{1,12}$/;

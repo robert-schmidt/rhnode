@@ -49,8 +49,8 @@ export const site = { l1: false };
 export function page(title: string, body: Html, opts: { q?: string; refresh?: number; live?: boolean } = {}): string {
   const refresh = opts.refresh ? html`<meta http-equiv="refresh" content="${opts.refresh}">` : "";
   return html`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${opts.live ? html`<noscript>${refresh}</noscript>` : refresh}
-<title>${title} · Robinhood Chain Explorer</title>${FAVICON ? html`<link rel="icon" type="${FAVICON.type}" href="${FAVICON.path}">` : ""}<link rel="stylesheet" href="${CSS_PATH}"><script src="${JS_PATH}" defer></script>
+<html lang="en"${cfg.explorer.ga ? html` data-ga="${cfg.explorer.ga}"` : ""}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${opts.live ? html`<noscript>${refresh}</noscript>` : refresh}
+<title>${title} · Robinhood Chain Explorer</title>${FAVICON ? html`<link rel="icon" type="${FAVICON.type}" href="${FAVICON.path}">` : ""}<link rel="stylesheet" href="${CSS_PATH}">${cfg.explorer.ga ? html`<script src="https://www.googletagmanager.com/gtag/js?id=${cfg.explorer.ga}" async></script>` : ""}<script src="${JS_PATH}" defer></script>
 <meta name="description" content="Robinhood Chain (4663) block explorer served from our own node and indexer."></head>
 <body><header><div class="bar"><a class="brand" href="/">${LOGO ? html`<img src="${LOGO.path}" alt="" width="28" height="28">` : ""}Robinhood <span>Chain</span> Explorer</a>
 <form action="/search" method="get" role="search"><input name="q" value="${opts.q ?? ""}" maxlength="100" placeholder="Block, tx hash, address or token" aria-label="Search" autocomplete="off" enterkeyhint="search"><button>Search</button></form></div></header>

@@ -165,3 +165,13 @@ test("a gated explorer: the home page is open with EXPLORER_OPEN=home, a pass ma
     cfg.explorer.open.clear(); cfg.explorer.passes.clear(); cfg.api.keys.delete("key-1");
   }
 });
+
+test("EXPLORER_GA: pages load gtag.js and name the id for live.js only when it is set", async () => {
+  const { cfg } = await import("../config.ts"), e = cfg.explorer as { ga: string };
+  assert.ok(!page("x", html``).includes("googletagmanager"));
+  e.ga = "G-TEST1234";
+  try {
+    const p = page("x", html``);
+    assert.ok(p.includes('data-ga="G-TEST1234"') && p.includes('src="https://www.googletagmanager.com/gtag/js?id=G-TEST1234" async'));
+  } finally { e.ga = ""; }
+});

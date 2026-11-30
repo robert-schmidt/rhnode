@@ -2,6 +2,15 @@
 // ones it shows (data-o: block, or block and tx index) in at the top, spread over the poll interval so the list moves like the chain does. Pointing at a list (or focusing
 // into it) pauses it; a hidden tab or an idle visitor doesn't poll, and coming back shows the current rows at once. Without this script, pages load in one go (?full=1, from the shell's <noscript>).
 "use strict";
+// Google Analytics, when the deployment names a measurement id (EXPLORER_GA: <html data-ga>, gtag.js loaded by the page).
+(() => {
+  const id = document.documentElement.dataset.ga;
+  if (!id) return;
+  window.dataLayer = window.dataLayer || [];
+  window.gtag = function () { window.dataLayer.push(arguments); };
+  window.gtag("js", new Date());
+  window.gtag("config", id);
+})();
 // The search box: what the text is (a block, a tx, an address, a token's name) as it's typed or pasted, in a box under it.
 // Only an address asks the server (/hint/<address>, cached 60 s), whether it's a token, a contract or a wallet.
 (() => {

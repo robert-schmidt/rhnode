@@ -83,6 +83,8 @@ export const cfg = {
     /** Optional, with passes: the site whose signed-in users come in by a pass, "name|https://url", named on /access as
      *  the second free way in; none when unset. */
     passSite: link(env.EXPLORER_PASS_SITE),
+    /** Optional Google Analytics 4 measurement id (G-…): every page loads gtag.js and the CSP admits Google's hosts; none when unset. */
+    ga: /^G-[A-Z0-9]{4,20}$/.test(env.EXPLORER_GA ?? "") ? env.EXPLORER_GA! : "",
     /** Optional: a GitHub token (no scopes) lifts the keyless 60 requests/h. Never logged. */
     githubToken: env.GITHUB_TOKEN ?? "",
     /** On a gated explorer, what needs no token: `home` (the home page, its live feed and charts, /about) and/or
