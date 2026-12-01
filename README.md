@@ -10,6 +10,13 @@ Etherscan/Blockscout-compatible API.
 
 No API keys, no paid providers. Everything beyond the indexer is optional and switched on by a compose profile.
 
+It comes with a block explorer (`src/explorer`) that reads the same index: live blocks and transactions, token pages
+with on-chain price, liquidity, holders and every pool, and decoded transactions.
+
+| Home | Token | Transaction |
+|---|---|---|
+| [![Explorer home: chain stats, live blocks and transactions](docs/img/explorer-home.png)](docs/img/explorer-home.png) | [![Token page: price, market cap, liquidity, holders, 7-day price, pools](docs/img/explorer-token.png)](docs/img/explorer-token.png) | [![Transaction page: status, method, fee, token transfers](docs/img/explorer-tx.png)](docs/img/explorer-tx.png) |
+
 ## Three ways to run it
 
 Each step adds to the one before it, on the same box, with the same `docker compose` stack. Start with the first and
