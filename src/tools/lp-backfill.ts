@@ -41,9 +41,10 @@ async function lag(): Promise<number> {
 
 if (import.meta.main) {
   if (!NODE) throw new Error("NITRO_HTTP (our own node) is required");
-  const [c] = await rows<{ c: string; m: string }>(
-    "SELECT (SELECT max(block) FROM ctl_cursors FINAL WHERE name = 'lp') AS c, (SELECT min(block) FROM lp_events) AS m");
-  let floor = Number(c.c) || Number(c.m);
+  const [c] = await rows<{ n: string; c: string; m: string }>(`SELECT (SELECT count() FROM ctl_cursors FINAL WHERE name = 'lp') AS n,
+    (SELECT max(block) FROM ctl_cursors FINAL WHERE name = 'lp') AS c, (SELECT min(block) FROM lp_events) AS m`);
+  if (Number(c.n) && !Number(c.c)) { console.log("[lp-backfill] already at genesis"); process.exit(0); }
+  let floor = Number(c.n) ? Number(c.c) : Number(c.m);
   if (!floor) throw new Error("lp_events is empty: deploy migration 046 and let ingest write some first");
   console.log(`[lp-backfill] from ${floor - 1} down to genesis, ${chunk} blocks a chunk`);
   let n = 0, t0 = Date.now();
