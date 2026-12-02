@@ -31,6 +31,10 @@ test("v3: an IncreaseLiquidity for another amount pairs with nothing (the row st
   assert.deepEqual(rows.map((r) => [r.nft, r.token_id]), [["", "0"]]);
 });
 
+test("a tick outside int24's range (a contract borrowing the event's signature) is not a row", () => {
+  assert.deepEqual(lpRows([mint(USER, 2n ** 160n, 600n, 1000n, 1), mint(USER, -600n, 887273n, 1000n, 2), mint(USER, -887272n, 887272n, 1000n, 3)], 9, "0xabc").map((r) => r.log_index), [3]);
+});
+
 test("v4: ModifyLiquidity by pool id, signed delta, salt kept", () => {
   const data = "0x" + w(-887220n) + w(887220n) + w(-77n) + w(42n);
   const rows = lpRows([{ address: MANAGER, topics: [V4_MODIFY, ID, a(PM)], data, log_index: 8 }], 9, "0xabc");

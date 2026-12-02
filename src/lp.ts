@@ -23,6 +23,10 @@ const word = (data: string, i: number) => data.slice(2 + 64 * i, 66 + 64 * i) ||
 const uint = (hex: string) => BigInt("0x" + hex);
 const int = (hex: string) => { const v = uint(hex); return v >= 1n << 255n ? v - (1n << 256n) : v; };
 const addr = (topic: string) => "0x" + topic.slice(26);
+// Ticks outside int24's usable range mean a contract that only borrows the event's signature (one at block 72,045,221
+// had a tick of 1.4e48, 2026-12-02): not a pool, so not a row.
+const TICK = 887272;
+const tick = (hex: string) => { const v = int(hex); return v >= -TICK && v <= TICK ? Number(v) : null; };
 
 /** PURE. One tx's logs (lower-case hex, in log order) → its lp_events rows. Zero-liquidity events (a v3 burn(0) that only
  *  settles fees) are left out: they move nothing. */
@@ -32,13 +36,13 @@ export function lpRows(logs: LpLog[], block: number, tx_hash: string): LpRow[] {
   for (const l of logs) {
     const [t0, t1, t2, t3] = l.topics;
     if (t0 === V4_MODIFY && l.topics.length === 3 && l.data.length >= 2 + 64 * 4) {
-      const liq = int(word(l.data, 2));
-      if (liq) out.push({ ...base, pool: t1, venue: 4, manager: l.address, owner: addr(t2), log_index: l.log_index,
-        tick_lower: Number(int(word(l.data, 0))), tick_upper: Number(int(word(l.data, 1))), salt: "0x" + word(l.data, 3), liq });
+      const liq = int(word(l.data, 2)), lo = tick(word(l.data, 0)), hi = tick(word(l.data, 1));
+      if (liq && lo != null && hi != null) out.push({ ...base, pool: t1, venue: 4, manager: l.address, owner: addr(t2), log_index: l.log_index,
+        tick_lower: lo, tick_upper: hi, salt: "0x" + word(l.data, 3), liq });
     } else if ((t0 === V3_MINT || t0 === V3_BURN) && l.topics.length === 4 && l.data.length >= 2 + 64 * 3) {
-      const amount = uint(word(l.data, t0 === V3_MINT ? 1 : 0)); // Mint's data starts with the sender
-      if (amount) out.push({ ...base, pool: l.address, venue: 3, manager: l.address, owner: addr(t1), log_index: l.log_index,
-        tick_lower: Number(int(t2.slice(2))), tick_upper: Number(int(t3.slice(2))), salt: "", liq: t0 === V3_MINT ? amount : -amount });
+      const amount = uint(word(l.data, t0 === V3_MINT ? 1 : 0)), lo = tick(t2.slice(2)), hi = tick(t3.slice(2)); // Mint's data starts with the sender
+      if (amount && lo != null && hi != null) out.push({ ...base, pool: l.address, venue: 3, manager: l.address, owner: addr(t1), log_index: l.log_index,
+        tick_lower: lo, tick_upper: hi, salt: "", liq: t0 === V3_MINT ? amount : -amount });
     } else if ((t0 === NPM_INC || t0 === NPM_DEC) && l.topics.length === 2) {
       const liq = uint(word(l.data, 0)) * (t0 === NPM_INC ? 1n : -1n);
       // the pool event this call made: the latest one before it, owned by this NPM, for the same liquidity
