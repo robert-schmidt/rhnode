@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { band, poolState, topTen } from "./cards.ts";
+import { band, memoMs, poolState, topTen } from "./cards.ts";
 
 const near = (a: number | null | undefined, b: number, tol = 1e-9) => assert.ok(a != null && Math.abs(a - b) <= Math.abs(b) * tol, `${a} ≠ ${b}`);
 const X96 = 2n ** 96n;
@@ -60,4 +60,11 @@ test("topTen: each token's 10 largest holders that aren't skipped", () => {
   // a: h1 skipped, so h0 + h2..h10 (100 + 98 + ... + 90); b: the pool skipped
   assert.deepEqual(topTen(cs, (h) => h === "h1" || h === "pool"), [{ token: "a", top: String(100 + 98 + 97 + 96 + 95 + 94 + 93 + 92 + 91 + 90) }, { token: "b", top: "5" }]);
   assert.deepEqual(topTen([{ token: "c", holder: "pool", amt: "7" }], () => true), []);
+});
+
+test("memoMs: a card without a priced main pool is kept 3 s, a priced one 60 s", () => {
+  assert.equal(memoMs(null), 3_000);
+  assert.equal(memoMs({ main_pool: null }), 3_000);
+  assert.equal(memoMs({ main_pool: { price_usd: null } }), 3_000);
+  assert.equal(memoMs({ main_pool: { price_usd: 0.0012 } }), 60_000);
 });

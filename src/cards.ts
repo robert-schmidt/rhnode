@@ -482,17 +482,22 @@ async function build(up: Up, tokens: string[], light = false): Promise<Map<strin
 }
 
 // A card for 60 s; concurrent callers of one token share one computation. ponytail: cleared wholesale at 10K keys.
-const memo = new Map<string, { at: number; p: Promise<Card | null> }>();
+// One without a priced main pool for 3 s only (2026-12-02): a new pool's first card was asked in its first seconds and
+// the unpriced answer stood for a minute (its first price reached a client 62-69 s after the pool, against 33 s before).
+const memo = new Map<string, { at: number; ms: number; p: Promise<Card | null> }>();
+/** PURE. How long a built card stays memoized. */
+export const memoMs = (c: Card | null) => ((c?.main_pool as Card | null | undefined)?.price_usd == null ? 3_000 : 60_000);
+const fresh = (k: string) => { const m = memo.get(k); return m && Date.now() - m.at < m.ms; };
 /** Cards of lowercase token addresses; null for a token never seen. */
 export async function cards(up: Up, tokens: string[]): Promise<Map<string, Card | null>> {
-  const fresh = (k: string) => { const m = memo.get(k); return m && Date.now() - m.at < 60_000; };
   if (memo.size > 10_000) memo.clear(); // before `need`: clearing after it dropped the fresh ones ("reading 'p'", 2026-11-03)
   const need = tokens.filter((k) => !fresh(k));
   if (need.length) {
     const all = build(up, need);
     for (const k of need) {
-      const p = all.then((m) => m.get(k) ?? null);
-      memo.set(k, { at: Date.now(), p });
+      const p = all.then((m) => m.get(k) ?? null), e = { at: Date.now(), ms: 60_000, p };
+      memo.set(k, e);
+      p.then((c) => { e.ms = memoMs(c); }, () => {});
       p.catch(() => memo.delete(k));
     }
   }
@@ -503,7 +508,7 @@ const LIGHT = ["token", "decimals", "total_supply", "fdv_usd", "main_pool", "blo
 /** Light cards (build's `light`): a full card still in the memo answers in its light shape, so a token marks the same
  *  whichever read answered; the rest are built light and not memoized (they'd pass for full cards). */
 export async function lightCards(up: Up, tokens: string[]): Promise<Map<string, Card | null>> {
-  const F = new Map(tokens.flatMap((k) => { const m = memo.get(k); return m && Date.now() - m.at < 60_000 ? [[k, m.p] as const] : []; }));
+  const F = new Map(tokens.flatMap((k) => (fresh(k) ? [[k, memo.get(k)!.p] as const] : [])));
   const need = tokens.filter((k) => !F.has(k));
   const built = need.length ? await build(up, need, true) : new Map<string, Card>();
   return new Map(await Promise.all(tokens.map(async (k) => {
