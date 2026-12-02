@@ -6,6 +6,7 @@ import { curvePool, decodeChainLog, registryEntries, type RawLog } from "../chai
 import { decodeSwap } from "../chain/swaplog.ts";
 import { fillOf, proxyFillOf, RELAY_PROXY, RELAY_ROUTERS } from "../chain/relay.ts";
 import { KEEP, type KeepCtx } from "./keep.ts";
+import { LP_TOPICS, lpRows } from "../lp.ts";
 
 export type RpcTx = { hash: string; from: string; to: string | null; value: string; input: string; nonce: string; type: string; transactionIndex: string };
 export type RpcBlock = {
@@ -22,6 +23,7 @@ export const TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55
 const TRANSFER_SINGLE = "0xc3d58168c5ae7397731d063d5bbf3d657854427343f4c083240f7aacaa2d0f62";
 const TRANSFER_BATCH = "0x4a39dc06d4c0dbc64b70af90fd698a233a518aa5d07e595d983b8c0526c8f7fb";
 const PAD = "0x000000000000000000000000";
+const LP = new Set(LP_TOPICS);
 const REGISTRY = new Set(registryEntries.map((e) => `${e.address}:${e.topic0}`));
 
 const num = (h: string | undefined | null) => (h ? Number(BigInt(h)) : 0);
@@ -35,7 +37,7 @@ const lc = (s: string) => s.toLowerCase();
 export type Rows = ReturnType<typeof emptyRows>;
 export const emptyRows = () => ({
   raw_blocks: [] as object[], raw_txs: [] as object[], raw_logs: [] as object[],
-  ev_transfers: [] as object[], ev_native: [] as object[], ev_swaps: [] as object[], ev_relay: [] as object[],
+  ev_transfers: [] as object[], ev_native: [] as object[], ev_swaps: [] as object[], ev_relay: [] as object[], lp_events: [] as object[],
   ev_pools: [] as ({ pool: string; token0: string; token1: string; time: number } & Record<string, unknown>)[],
   ev_launches: [] as ({ kind: string; token: string; time: number; detail: string } & Record<string, unknown>)[],
 });
@@ -115,6 +117,10 @@ export function decodeBlock(b: RpcBlock, receipts: RpcReceipt[], ctx: KeepCtx): 
 
       registryRow({ ...l, address, topics, data }, lb, out);
     }
+
+    if (rc.logs.some((l) => LP.has(lc(l.topics[0] ?? ""))))
+      for (const r of lpRows(rc.logs.map((l) => ({ address: lc(l.address), topics: l.topics.map(lc), data: lc(l.data), log_index: num(l.logIndex) })), n, hash))
+        out.lp_events.push({ ...r, time, sign: 1 });
 
     let f = null;
     for (const r of RELAY_ROUTERS) if ((f = fillOf(hash, rc.logs, r))) break;
