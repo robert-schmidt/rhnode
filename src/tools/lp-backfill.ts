@@ -48,9 +48,9 @@ if (import.meta.main) {
   console.log(`[lp-backfill] from ${floor - 1} down to genesis, ${chunk} blocks a chunk`);
   let n = 0, t0 = Date.now();
   while (floor > 0) {
-    if ((await lag()) > MAX_LAG) { await sleep(10_000); continue; }
     const lo = Math.max(0, floor - chunk), hi = floor - 1;
     try {
+      if ((await lag()) > MAX_LAG) { await sleep(10_000); continue; } // in the try: a Nitro restart (heal.sh) is a wait, not an exit
       const logs = await rpc<RpcLog[]>("eth_getLogs", [{ fromBlock: "0x" + lo.toString(16), toBlock: "0x" + hi.toString(16), topics: [LP_TOPICS] }]);
       const rs = toRows(logs);
       await insert("lp_events", rs, `lp-backfill:${lo}-${hi}`);
