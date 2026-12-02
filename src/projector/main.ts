@@ -15,6 +15,12 @@ import { derivePrices } from "./prices.ts";
 import { deriveTrades } from "./trades.ts";
 
 const ZERO = "0x0000000000000000000000000000000000000000";
+// A v2 pair's first mint locks MINIMUM_LIQUIDITY at address(0) as Transfer(0x0 -> 0x0), which nets to nothing in
+// agg_balances: its supply is the minted sum + 1000, so it never matched (35,180 of 35,404 pairs, 2026-12-02).
+export const V2_LOCKED = 1000n;
+/** PURE. Whole history held: the supply we saw minted is totalSupply() (a v2 pair's: + MINIMUM_LIQUIDITY). */
+export const isComplete = (minted: bigint, supply: bigint | null, v2pair: boolean) =>
+  supply !== null && supply > 0n && (minted === supply || (v2pair && minted + V2_LOCKED === supply));
 const MAX_BLOCKS = 5_000; // per tick, so a catch-up after downtime proceeds in steps
 const CHUNK = 200;
 
@@ -94,6 +100,7 @@ export async function projectTokens(up: Client, dirty: string[], to: number, tag
     const known = new Map((await rows<{ token: string; name: string; symbol: string; decimals: number }>(
       "SELECT token, name, symbol, decimals FROM serve_tokens FINAL WHERE token IN {t:Array(String)}", { t: chunk },
     )).map((r) => [r.token, r]));
+    const pairs = new Set((await rows<{ pool: string }>("SELECT pool FROM pools FINAL WHERE venue = 'v2' AND pool IN {t:Array(String)}", { t: chunk })).map((r) => r.pool));
     const reads = await readTokens(up, to, chunk.map((token) => ({ token, fns: known.has(token) ? ["totalSupply"] : ["name", "symbol", "decimals", "totalSupply"] })));
     const version = Date.now();
     await insert("serve_tokens", stats.map((s) => {
@@ -107,7 +114,7 @@ export async function projectTokens(up: Client, dirty: string[], to: number, tag
         decimals: k?.decimals ?? (typeof r.decimals === "number" ? r.decimals : -1),
         total_supply: (supply ?? 0n).toString(),
         holder_count: s.holder_count, top10: s.top10, minted: s.minted,
-        complete: supply !== null && supply > 0n && BigInt(s.minted) === supply ? 1 : 0,
+        complete: isComplete(BigInt(s.minted), supply, pairs.has(s.token)) ? 1 : 0,
         block: to, version,
       };
     }), `${tag}:${i}`);
