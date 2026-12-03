@@ -181,7 +181,7 @@ async function build(up: Up, t: string, blocks: number, n: number, minutes: numb
     ws.length ? laterTransfers({ t, pm: prev ? months(prev.at, Date.now() / 1000) : toNow, a: prev ? prev.upTo + 1 : from, h: head, w: ws, m: MAX_LATER_ROWS }) : [],
     ws.length ? rows<{ holder: string; b: string }>(
       "SELECT holder, toString(sum(balance)) AS b FROM agg_balances WHERE token = {t:String} AND holder IN {w:Array(String)} GROUP BY holder", { t, w: ws }) : [],
-    txSigners(up, txh),
+    txSigners(up, txh, from, to),
     ws.length || deployer ? rows<{ dst: string; src: string; block: string }>(
       `SELECT dst, src, block FROM native_edges FINAL WHERE dst IN {w:Array(String)} ORDER BY block, tx_index, path LIMIT 1 BY dst`,
       { w: [...ws, ...(deployer ? [deployer] : [])] }) : [],
@@ -273,11 +273,12 @@ async function laterTransfers(p: { t: string; pm: string[]; a: number; h: number
   return (await rows<Parameters<typeof tf>[0]>(cw < ct ? byWallet : byToken, p)).map(tf);
 }
 
-/** Signer and ETH value of txs by hash: raw/kept txs, else the node. */
-async function txSigners(up: Up, hashes: string[]): Promise<{ hash: string; from: string; value: bigint }[]> {
+/** Signer and ETH value of txs by hash: raw/kept txs, else the node. a..b: the blocks they are in. Both tables are sorted
+ *  by block, not hash: without the range this read all 14 days of raw_txs (4.2-4.5 s of a 4.8 s cold answer, 2026-12-03). */
+async function txSigners(up: Up, hashes: string[], a: number, b: number): Promise<{ hash: string; from: string; value: bigint }[]> {
   if (!hashes.length) return [];
   const got = await rows<{ hash: string; from: string; value: string }>(
-    "SELECT hash, `from`, value FROM raw_txs WHERE hash IN {h:Array(String)} UNION ALL SELECT hash, `from`, value FROM kept_txs WHERE hash IN {h:Array(String)}", { h: hashes });
+    "SELECT hash, `from`, value FROM raw_txs WHERE block >= {a:UInt64} AND block <= {b:UInt64} AND hash IN {h:Array(String)} UNION ALL SELECT hash, `from`, value FROM kept_txs WHERE block >= {a:UInt64} AND block <= {b:UInt64} AND hash IN {h:Array(String)}", { h: hashes, a, b });
   const m = new Map(got.map((r) => [r.hash, { hash: r.hash, from: r.from, value: BigInt(r.value) }]));
   await Promise.all(hashes.filter((h) => !m.has(h)).map(async (h) => {
     const x = await up.call<{ from: string; value: string } | null>("eth_getTransactionByHash", [h]).catch(() => null);
