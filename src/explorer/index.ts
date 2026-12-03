@@ -69,6 +69,9 @@ const RATE = 3, BURST = 30; // cache misses per IP per second, and the burst
 /** EXPLORER_OPEN=home: these keys need no token. Their cost does not grow with the visitors: the feed is rendered at most
  *  once a second, the network numbers every 15 s, the charts every 5 minutes, whoever asks. */
 const HOME = /^\/(\?range=|live$|charts\?|about$)/;
+/** EXPLORER_OPEN=links (2026-12-03): what a wallet's explorer link opens (EIP-3091: /tx, /block, /address; /token redirects to
+ *  /address), the first page only. Paging and fragments (early buyers, hints) stay gated: they leave the page without them. */
+const LINKS = /^\/(tx|block|address)\/[^?]+$/;
 /** Served as they are (no shell): what live.js fetches into a page. */
 const FRAGMENT = /^\/(live$|hint\/|charts\?|early\/)/;
 // the footer's line about our own L1 node follows l1proxy's state
@@ -113,7 +116,7 @@ export async function explorer(req: http.IncomingMessage, res: http.ServerRespon
   }
   if (url.pathname === "/robots.txt") {
     res.writeHead(200, { "content-type": "text/plain" });
-    res.end("User-agent: *\nDisallow: /search\nDisallow: /live\nDisallow: /address/*?\nCrawl-delay: 2\n"); return true;
+    res.end("User-agent: *\nDisallow: /search\nDisallow: /live\nDisallow: /address/\nDisallow: /tx/\nDisallow: /block/\nDisallow: /token/\nCrawl-delay: 2\n"); return true;
   }
   if (url.pathname === "/favicon.ico") {
     if (!FAVICON) { res.writeHead(204); res.end(); return true; }
@@ -136,7 +139,7 @@ export async function explorer(req: http.IncomingMessage, res: http.ServerRespon
   if ("redirect" in r) { res.writeHead(301, { location: r.redirect, ...SECURITY }); res.end(); return true; }
   const c = gated() ? cookies(req) : {}, token = verify(c.rhx) ? c.rhx : null; // the visitor's own token, for the footer
   const hit = ((h) => (h && h.until > Date.now() ? h : undefined))(cache.get(r.key));
-  const pub = !gated() || (cfg.explorer.open.has("home") && HOME.test(r.key));
+  const pub = !gated() || (cfg.explorer.open.has("home") && HOME.test(r.key)) || (cfg.explorer.open.has("links") && LINKS.test(r.key));
   // In without a token: an open page, a guest, or (EXPLORER_OPEN=cached) a page whose rendered copy is still cached.
   if (!pub && !token && !guestOf(c.rhg) && !(cfg.explorer.open.has("cached") && hit)) {
     res.writeHead(303, { location: "/access", "cache-control": "no-store", ...SECURITY }); res.end(); return true;

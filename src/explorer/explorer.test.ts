@@ -153,6 +153,12 @@ test("a gated explorer: the home page is open with EXPLORER_OPEN=home, a pass ma
     cfg.explorer.open.add("cached");
     assert.equal((await get("/block/nope")).status, 404);
     assert.equal((await get("/tx/0x" + "ab".repeat(32))).headers.get("location"), "/access"); // not rendered: still gated
+    // =links opens what a wallet links to, the first page only: paging and fragments stay gated
+    cfg.explorer.open.add("links");
+    assert.notEqual((await get("/tx/0x" + "ab".repeat(32))).status, 303); // in (no node here: it answers 503, not /access)
+    assert.equal((await get(`/address/0x${"ab".repeat(20)}?txb=5`)).headers.get("location"), "/access");
+    assert.equal((await get(`/early/0x${"ab".repeat(20)}`)).headers.get("location"), "/access");
+    cfg.explorer.open.delete("links");
     // /access names the pass site as the second free way in, only while it is set and passes are on
     assert.ok(!(await (await get("/access")).text()).includes("Two free ways in"));
     (cfg.explorer as { passSite: { text: string; url: string } | null }).passSite = { text: "partner.example", url: "https://partner.example" };
