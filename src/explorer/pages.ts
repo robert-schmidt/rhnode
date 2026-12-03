@@ -5,7 +5,7 @@ import { rows } from "../ch.ts";
 import { connect, L1 } from "../bus.ts";
 import { nitro } from "../chain/nitro.ts";
 import { cfg } from "../config.ts";
-import { ago, compact, stamp, eth, html, link, REPO, short, sparkline, units, usd, utc, when, type Html } from "./html.ts";
+import { ago, compact, stamp, eth, html, link, raw, REPO, short, sparkline, units, usd, utc, when, type Html } from "./html.ts";
 import { bare, lookup, methods } from "./names.ts";
 import { requested } from "../watch.ts";
 import { chainCharts, type Range } from "./charts.ts";
@@ -392,6 +392,13 @@ async function txsFrom(): Promise<{ from: number; scan: number | null; golive: n
   return { from: scan ?? golive, scan, golive };
 }
 
+// token page buttons (cfg.explorer.tokenLinks): currentColor line icons
+const svg = (d: string) => raw(`<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`);
+const ICONS: Record<string, Html> = {
+  trade: svg('<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>'),
+  scan: svg('<circle cx="11" cy="11" r="6"/><path d="m20 20-4.2-4.2M11 8v6M8 11h6"/>'),
+};
+
 export async function address(rpc: Rpc, a: string, q: URLSearchParams): Promise<Page> {
   const txb = /^\d{1,12}$/.test(q.get("txb") ?? "") ? Number(q.get("txb")) : 0;
   const tfb = /^\d{1,12}$/.test(q.get("tfb") ?? "") ? Number(q.get("tfb")) : 0;
@@ -421,7 +428,8 @@ export async function address(rpc: Rpc, a: string, q: URLSearchParams): Promise<
   ]);
   const title = tok ? `${tok.name || tok.symbol || "Token"} (${tok.symbol})` : isContract ? "Contract" : "Address";
   return { status: 200, title: `${title} ${short(a)}`, refresh: cov.from && !txb && !tfb ? 60 : undefined, body: html`
-<h1>${title}</h1><p class="mono wrap">${a}</p>
+${tok && cfg.explorer.tokenLinks.length ? html`<div class="ttl"><h1>${title}</h1><div class="acts">${cfg.explorer.tokenLinks.map((l) =>
+  html`<a class="act act-${l.icon}" href="${l.url.replaceAll("{token}", a)}" target="_blank" rel="noopener">${Object.hasOwn(ICONS, l.icon) ? ICONS[l.icon] : ""}${l.text}</a>`)}</div></div>` : html`<h1>${title}</h1>`}<p class="mono wrap">${a}</p>
 <dl>${tok && !big(bal) ? "" : html`<dt>ETH balance</dt><dd>${eth(big(bal))}</dd>`}
 ${fund.labels.get(a) ? html`<dt>Label</dt><dd>${flag(fund.labels.get(a))}</dd>` : ""}
 <dt>Type</dt><dd>${isContract ? html`Contract${c?.kind ? html` <span class="tag">${c.kind}</span>` : ""}` : "Account (EOA)"}</dd>
