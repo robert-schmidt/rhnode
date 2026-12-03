@@ -70,8 +70,7 @@ export function perMinute(tfs: Tf[], skip: Set<string>, t0: number, minutes: num
 }
 
 /** PURE. From every transfer of the wallets since launch (ordered): max held, first outflow, first outflow to a market. */
-export function since(tfs: Tf[], wallets: Set<string>, markets: Set<string>) {
-  const s = new Map<string, { bal: bigint; max: bigint; out: number | null; sell: number | null }>();
+export function since(tfs: Tf[], wallets: Set<string>, markets: Set<string>, s = new Map<string, Held>()) {
   const get = (w: string) => s.get(w) ?? (s.set(w, { bal: 0n, max: 0n, out: null, sell: null }), s.get(w)!);
   for (const t of tfs) {
     if (wallets.has(t.to)) { const w = get(t.to); w.bal += t.amount; if (w.bal > w.max) w.max = w.bal; }
@@ -100,6 +99,12 @@ export function months(a: number, b: number): string[] {
 const pct = (a: bigint, of: bigint) => (of > 0n ? Number((a * 1_000_000n) / of) / 10_000 : null);
 
 export type Reply = { status: number; body: unknown };
+type Held = { bal: bigint; max: bigint; out: number | null; sell: number | null };
+const copy = (m: Map<string, Held>) => new Map([...m].map(([k, v]) => [k, { ...v }]));
+// since() over every later transfer is the costly read on an old, busy token (CASHCAT: 21.5M rows, 9.7 s cold, 2026-12-03).
+// Its fold is kept per token, buyers and markets with the tip it covered, so a repeat reads only the blocks after.
+// ponytail: per process, cleared at 2K keys; a reorged-away transfer would stay folded (the sequencer doesn't reorg).
+const held = new Map<string, { upTo: number; at: number; s: Map<string, Held> }>();
 
 // memoised 30 s per query, shared by the API and the explorer. ponytail: a closed window could be cached for good, but
 // balances and funding move; split the two if this ever shows up as load.
@@ -171,10 +176,12 @@ async function build(up: Up, t: string, blocks: number, n: number, minutes: numb
   const buyers = folds.slice(0, n), ws = buyers.map((b) => b.wallet), wset = new Set(ws);
   const txh = [...new Set(buyers.flatMap((b) => [...b.txs.keys()]))];
 
+  const hk = `${t}|${ws.join()}|${[...markets].sort().join()}`, prev = head ? held.get(hk) : undefined, readAt = Date.now() / 1000;
   const [later, bals, signers, funders, firsts, quotes, prices, decs] = await Promise.all([
     ws.length ? rows<Parameters<typeof tf>[0]>(
-      `SELECT ${TF_COLS} FROM kept_transfers FINAL WHERE token = {t:String} AND _partition_id IN {pm:Array(String)} AND block >= {a:UInt64} AND standard = 'erc20' AND sign = 1
-       AND (\`from\` IN {w:Array(String)} OR \`to\` IN {w:Array(String)}) ORDER BY block, log_index LIMIT {m:UInt32}`, { t, pm: toNow, a: from, w: ws, m: MAX_LATER_ROWS }).then((r) => r.map(tf)) : [],
+      `SELECT ${TF_COLS} FROM kept_transfers FINAL WHERE token = {t:String} AND _partition_id IN {pm:Array(String)} AND block >= {a:UInt64} AND block <= {h:UInt64}
+       AND standard = 'erc20' AND sign = 1 AND (\`from\` IN {w:Array(String)} OR \`to\` IN {w:Array(String)}) ORDER BY block, log_index LIMIT {m:UInt32}`,
+      { t, pm: prev ? months(prev.at, Date.now() / 1000) : toNow, a: prev ? prev.upTo + 1 : from, h: head, w: ws, m: MAX_LATER_ROWS }).then((r) => r.map(tf)) : [],
     ws.length ? rows<{ holder: string; b: string }>(
       "SELECT holder, toString(sum(balance)) AS b FROM agg_balances WHERE token = {t:String} AND holder IN {w:Array(String)} GROUP BY holder", { t, w: ws }) : [],
     txSigners(up, txh),
@@ -206,7 +213,9 @@ async function build(up: Up, t: string, blocks: number, n: number, minutes: numb
   const flabels = await labelsOf([...new Set(funders.map((f) => f.src))]);
   const deployerFunder = deployer ? fund.get(deployer)?.src ?? null : null;
   await isContract(ws.filter((a) => !code.has(a)));
-  const s = since(later, wset, markets), bal = new Map(bals.map((b) => [b.holder, BigInt(b.b)]));
+  const s = since(later, wset, markets, prev ? copy(prev.s) : undefined);
+  if (head && later.length < MAX_LATER_ROWS) { if (held.size > 2_000) held.clear(); held.set(hk, { upTo: head, at: readAt, s: copy(s) }); }
+  const bal = new Map(bals.map((b) => [b.holder, BigInt(b.b)]));
   const first = new Map(firsts.filter((f) => f.nonce === "0").map((f) => [f.wallet, Number(f.b)]));
 
   // groups: the rank of the first buyer sharing the tx / block / signer, when more than one does

@@ -24,6 +24,10 @@ test("deduceMarkets: the address on one side of most txs, unless the known ones 
 test("since: max held, first outflow (any) and first outflow to a market", () => {
   const s = since([t(1, CURVE, W1, 100n), t(5, W1, SIDE, 40n), t(9, W1, CURVE, 50n), t(12, CURVE, W1, 5n)], new Set([W1]), new Set([CURVE])).get(W1)!;
   assert.deepEqual([s.max, s.bal, s.out, s.sell], [100n, 15n, 5, 9]);
+  // folded in two reads (a kept fold, then the blocks after it), the same answer
+  const w = new Set([W1]), m = new Set([CURVE]), a = since([t(1, CURVE, W1, 100n), t(5, W1, SIDE, 40n)], w, m);
+  const b = since([t(9, W1, CURVE, 50n), t(12, CURVE, W1, 5n)], w, m, a).get(W1)!;
+  assert.deepEqual([b.max, b.bal, b.out, b.sell], [100n, 15n, 5, 9]);
 });
 
 test("perMinute: new buyers and net inflow per minute after launch; wallet-to-wallet moves net out", () => {
