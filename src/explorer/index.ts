@@ -6,6 +6,7 @@ import type http from "node:http";
 import { CSS, CSS_PATH, FAVICON, html, JS, JS_PATH, LOGO, page, REPO, site, withToken, type Html } from "./html.ts";
 import { challenge, claim, CODE_PREFIX, codeOf, gated, guest, GUEST_S, guestOf, mint, passOf, REPO_NAME, verify } from "./gate.ts";
 import { cfg } from "../config.ts";
+import { connect } from "../bus.ts";
 import { about, address, block, early, hint, home, l1State, live, notFound, search, tx, type Page, type Rpc } from "./pages.ts";
 import { chainCharts, RANGES, type Range } from "./charts.ts";
 
@@ -78,6 +79,27 @@ const FRAGMENT = /^\/(live$|hint\/|charts\?|early\/)/;
 const l1 = () => void l1State().then((s) => { site.l1 = !!(s?.geth?.on || s?.beacon?.on); }, () => {});
 l1(); setInterval(l1, 60_000).unref();
 
+/** EXPLORER_TRIAL=n (2026-12-03): each IP may view n gated pages without a token, counted in Redis for TRIAL_S from its
+ *  first. A view is the render (live.js's fill, or ?full=1); the shell before it only checks. Fragments (early buyers, hints)
+ *  are not in the trial: a page leaves them out. ponytail: per IP, so a shared IP shares one allowance. No Redis: no trial. */
+const TRIAL_S = 30 * 86400;
+type TrialStore = { get(k: string): Promise<string | null>; incr(k: string): Promise<number>; expire(k: string, s: number): Promise<unknown> };
+let trialBus: Promise<TrialStore | null> | undefined;
+/** Tests: a stand-in for Redis. */
+export const trialStore = (s: TrialStore) => { trialBus = Promise.resolve(s); };
+async function trial(ip: string, take: boolean): Promise<boolean> {
+  if (!cfg.explorer.trial || !ip) return false;
+  try {
+    const r = await (trialBus ??= connect());
+    if (!r) return false;
+    const k = `rh:trial:${ip}`;
+    if (!take) return Number((await r.get(k)) ?? 0) < cfg.explorer.trial;
+    const used = await r.incr(k);
+    if (used === 1) await r.expire(k, TRIAL_S);
+    return used <= cfg.explorer.trial;
+  } catch { trialBus = undefined; return false; }
+}
+
 function allow(ip: string): boolean {
   const now = Date.now(), b = buckets.get(ip) ?? { tokens: BURST, at: now };
   b.tokens = Math.min(BURST, b.tokens + ((now - b.at) / 1000) * RATE);
@@ -141,12 +163,14 @@ export async function explorer(req: http.IncomingMessage, res: http.ServerRespon
   const hit = ((h) => (h && h.until > Date.now() ? h : undefined))(cache.get(r.key));
   const pub = !gated() || (cfg.explorer.open.has("home") && HOME.test(r.key)) || (cfg.explorer.open.has("links") && LINKS.test(r.key));
   // In without a token: an open page, a guest, or (EXPLORER_OPEN=cached) a page whose rendered copy is still cached.
-  if (!pub && !token && !guestOf(c.rhg) && !(cfg.explorer.open.has("cached") && hit)) {
+  const shell = !hit && !full && req.headers["x-rhx-fill"] !== "1" && r.key !== "/404" && !FRAGMENT.test(r.key);
+  if (!pub && !token && !guestOf(c.rhg) && !(cfg.explorer.open.has("cached") && hit)
+    && (FRAGMENT.test(r.key) || !(await trial(ipOf(req), !shell)))) {
     res.writeHead(303, { location: "/access", "cache-control": "no-store", ...SECURITY }); res.end(); return true;
   }
   // Pages render first and fill in after: the shell goes out at once, live.js asks the same URL again with x-rhx-fill and
   // swaps its <main> in. Fragments, error pages and a page that is already cached are served as they are.
-  if (!hit && !full && req.headers["x-rhx-fill"] !== "1" && r.key !== "/404" && !FRAGMENT.test(r.key)) {
+  if (shell) {
     const src = url.pathname + url.search, nojs = `${src}${url.search ? "&" : "?"}full=1`;
     send(res, 200, "Loading", html`<div id="fill" data-src="${src}"><p class="muted">Loading…</p></div>
 <noscript><meta http-equiv="refresh" content="0;url=${nojs}"><p><a href="${nojs}">Open this page</a> (without JavaScript it loads in one go).</p></noscript>`,
@@ -209,7 +233,7 @@ ${o.token ? html`<div class="note"><p class="ok">Welcome, @${o.login}: this brow
 <p>Your token, for other browsers and devices. Keep it private: it is tied to your GitHub account.</p>
 <p><span class="mono wrap token">${o.token}</span> <a href="#" data-copy="${o.token}">copy</a></p><p><a href="/">Open the explorer →</a></p></div>`
     : o.login ? html`<p class="ok">This browser has access (@${o.login}). <a href="/">Open the explorer →</a></p>` : ""}
-<p>The explorer is free: Robinhood Chain read straight from our own node and index. Access tokens keep it fast for everyone.${cfg.explorer.open.has("home") ? html` The <a href="/">home page</a> with its live feed and charts, and <a href="/about">what runs it</a>, are open without one.` : ""}</p>
+<p>The explorer is free: Robinhood Chain read straight from our own node and index. Access tokens keep it fast for everyone.${cfg.explorer.open.has("home") ? html` The <a href="/">home page</a> with its live feed and charts, and <a href="/about">what runs it</a>, are open without one.` : ""}${cfg.explorer.trial ? html` Every visitor can open ${String(cfg.explorer.trial)} pages without a token, to try it.` : ""}</p>
 ${o.login || o.token ? "" : html`<p class="muted small">Why sign in? It costs nothing but two clicks${cfg.explorer.requireStar ? " (a star and an issue)" : ""}. ${cfg.explorer.requireStar ? "Stars help this open-source project get noticed, and keeping" : "Keeping"} the explorer behind a light gate rather than fully public keeps it fast for everyone who uses it.</p>`}
 ${site ? html`<h2>Two free ways in</h2>
 <ol class="steps">

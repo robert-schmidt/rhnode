@@ -91,6 +91,8 @@ export const cfg = {
      *  `cached` (any page while a rendered copy is still in the cache: sending it costs nothing) and/or `links` (the first page
      *  of /tx, /block, /address: what wallets link to, EIP-3091). Empty: all gated. */
     open: new Set((env.EXPLORER_OPEN ?? "").split(",").map((x) => x.trim()).filter(Boolean)),
+    /** EXPLORER_TRIAL: gated pages each IP may view without a token (src/explorer/index.ts trial()); 0 = none. */
+    trial: Math.max(0, Number(env.EXPLORER_TRIAL ?? 0) || 0),
     /** Guest passes (src/explorer/gate.ts): names of API_KEYS whose holder may send its own visitors in without a token. */
     passes: new Set((env.EXPLORER_PASSES ?? "").split(",").map((x) => x.trim()).filter(Boolean)),
     /** GitHub logins whose tokens no longer work. */

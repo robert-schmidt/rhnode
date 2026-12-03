@@ -159,6 +159,21 @@ test("a gated explorer: the home page is open with EXPLORER_OPEN=home, a pass ma
     assert.equal((await get(`/address/0x${"ab".repeat(20)}?txb=5`)).headers.get("location"), "/access");
     assert.equal((await get(`/early/0x${"ab".repeat(20)}`)).headers.get("location"), "/access");
     cfg.explorer.open.delete("links");
+    // EXPLORER_TRIAL: a shell only checks, the fill counts; past the allowance it is /access again; fragments never
+    const n = new Map<string, number>(), { trialStore } = await import("./index.ts");
+    trialStore({ get: async (k) => (n.has(k) ? String(n.get(k)) : null), incr: async (k) => { n.set(k, (n.get(k) ?? 0) + 1); return n.get(k)!; }, expire: async () => 1 });
+    (cfg.explorer as { trial: number }).trial = 2;
+    const tx = (i: number) => `/tx/0x${String(i).repeat(64)}`, fill = { "x-rhx-fill": "1" };
+    assert.equal((await get(tx(1))).status, 200); // the shell
+    assert.equal([...n.values()].join(), "");
+    assert.notEqual((await get(tx(1), fill)).status, 303);
+    assert.notEqual((await get(tx(2), fill)).status, 303);
+    assert.equal([...n.values()].join(), "2");
+    assert.equal((await get(tx(3))).headers.get("location"), "/access");
+    assert.equal((await get(tx(3), fill)).headers.get("location"), "/access");
+    n.clear();
+    assert.equal((await get(`/early/0x${"ab".repeat(20)}`)).headers.get("location"), "/access");
+    (cfg.explorer as { trial: number }).trial = 0;
     // /access names the pass site as the second free way in, only while it is set and passes are on
     assert.ok(!(await (await get("/access")).text()).includes("Two free ways in"));
     (cfg.explorer as { passSite: { text: string; url: string } | null }).passSite = { text: "partner.example", url: "https://partner.example" };
