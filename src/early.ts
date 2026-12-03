@@ -178,10 +178,7 @@ async function build(up: Up, t: string, blocks: number, n: number, minutes: numb
 
   const hk = `${t}|${ws.join()}|${[...markets].sort().join()}`, prev = head ? held.get(hk) : undefined, readAt = Date.now() / 1000;
   const [later, bals, signers, funders, firsts, quotes, prices, decs] = await Promise.all([
-    ws.length ? rows<Parameters<typeof tf>[0]>(
-      `SELECT ${TF_COLS} FROM kept_transfers FINAL WHERE token = {t:String} AND _partition_id IN {pm:Array(String)} AND block >= {a:UInt64} AND block <= {h:UInt64}
-       AND standard = 'erc20' AND sign = 1 AND (\`from\` IN {w:Array(String)} OR \`to\` IN {w:Array(String)}) ORDER BY block, log_index LIMIT {m:UInt32}`,
-      { t, pm: prev ? months(prev.at, Date.now() / 1000) : toNow, a: prev ? prev.upTo + 1 : from, h: head, w: ws, m: MAX_LATER_ROWS }).then((r) => r.map(tf)) : [],
+    ws.length ? laterTransfers({ t, pm: prev ? months(prev.at, Date.now() / 1000) : toNow, a: prev ? prev.upTo + 1 : from, h: head, w: ws, m: MAX_LATER_ROWS }) : [],
     ws.length ? rows<{ holder: string; b: string }>(
       "SELECT holder, toString(sum(balance)) AS b FROM agg_balances WHERE token = {t:String} AND holder IN {w:Array(String)} GROUP BY holder", { t, w: ws }) : [],
     txSigners(up, txh),
@@ -261,6 +258,19 @@ async function build(up: Up, t: string, blocks: number, n: number, minutes: numb
     }),
     block: head,
   } };
+}
+
+/** The wallets' transfers of the token in blocks a..h, from whichever copy ClickHouse estimates reads fewer rows: by token
+ *  (a quiet token whose buyers are busy bots) or by wallet (a busy token). Each wins by far on its own side (2026-12-03,
+ *  same rows: 1.2 s / 85 ms on one token, 52 ms / 4.1 s on another); the estimate picked the faster one on all four tried. */
+async function laterTransfers(p: { t: string; pm: string[]; a: number; h: number; w: string[]; m: number }): Promise<Tf[]> {
+  const range = "token = {t:String} AND _partition_id IN {pm:Array(String)} AND block >= {a:UInt64} AND block <= {h:UInt64} AND standard = 'erc20' AND sign = 1";
+  const byToken = `SELECT ${TF_COLS} FROM kept_transfers FINAL WHERE ${range} AND (\`from\` IN {w:Array(String)} OR \`to\` IN {w:Array(String)}) ORDER BY block, log_index LIMIT {m:UInt32}`;
+  // a transfer between two of the wallets is in it once per wallet
+  const byWallet = `SELECT ${TF_COLS} FROM kept_transfers_by_wallet FINAL WHERE wallet IN {w:Array(String)} AND ${range} ORDER BY block, log_index, batch_index LIMIT 1 BY block, log_index, batch_index LIMIT {m:UInt32}`;
+  const cost = async (q: string) => (await rows<{ rows: string }>(`EXPLAIN ESTIMATE ${q}`, p)).reduce((n, r) => n + Number(r.rows), 0);
+  const [ct, cw] = await Promise.all([cost(byToken), cost(byWallet)]);
+  return (await rows<Parameters<typeof tf>[0]>(cw < ct ? byWallet : byToken, p)).map(tf);
 }
 
 /** Signer and ETH value of txs by hash: raw/kept txs, else the node. */
