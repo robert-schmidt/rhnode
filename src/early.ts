@@ -131,8 +131,9 @@ async function build(up: Up, t: string, blocks: number, n: number, minutes: numb
     rows<{ b: string }>("SELECT max(block) AS b FROM ctl_cursors FINAL WHERE name = 'tip'"),
   ]);
   if (!meta) return { status: 404, body: { error: "rhnode hasn't seen this token (no ERC-20 transfer yet)" } };
-  // launch: the launchpad's event, else the first pool, else the first mint
-  let from = launch ? Number(launch.block) : pools.length ? Math.min(...pools.map((p) => Number(p.created_block))) : 0, source = launch ? launch.source : "pool";
+  // launch: the launchpad's event, else the first pool, else the first mint (a reduce: a spread of 848,765 pools, one token's decoys,
+  // overflowed the stack on 2026-12-12 13:26)
+  let from = launch ? Number(launch.block) : pools.length ? pools.reduce((m, p) => Math.min(m, Number(p.created_block)), Infinity) : 0, source = launch ? launch.source : "pool";
   if (!from) {
     const [m] = await rows<{ b: string }>("SELECT toString(min(block)) AS b FROM kept_transfers WHERE token = {t:String} AND `from` = {z:String}", { t, z: ZERO });
     from = Number(m?.b ?? 0); source = "mint";
