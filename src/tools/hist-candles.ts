@@ -86,8 +86,10 @@ async function main(fromDate: string, toDate = "") {
     let buf: Row[] = [], n = 0;
     const flush = async () => {
       const toks = [...new Set(buf.flatMap((s) => [s.token0, s.token1]))].filter((t) => !decimals.has(t));
-      if (toks.length) for (const d of await rows<{ token: string; decimals: number }>(
-        "SELECT token, decimals FROM serve_tokens FINAL WHERE token IN {t:Array(String)}", { t: toks })) decimals.set(d.token, d.decimals);
+      // 2,000 a query: June-August's pools trade little each, so a 50K-swap batch names up to 50K tokens, and the HTTP form
+      // field holding them was over the server's 1 MiB cap ("Field value too long", 2026-12-12)
+      for (let i = 0; i < toks.length; i += 2_000) for (const d of await rows<{ token: string; decimals: number }>(
+        "SELECT token, decimals FROM serve_tokens FINAL WHERE token IN {t:Array(String)}", { t: toks.slice(i, i + 2_000) })) decimals.set(d.token, d.decimals);
       const out = [];
       for (const s of buf) {
         const eth = ethUsdAt(keys, med, Number(s.block));
