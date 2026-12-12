@@ -45,8 +45,10 @@ export async function indexWallets(ws: string[]): Promise<State[]> {
       // had (16,395 wallets in 12 h, 2.8 CPU-hours; one with 80 txs: 2.13M rows and 510 ms of CPU, 260K and 72 ms this
       // way, the same rows: 2026-11-28; a wallet with no tx there: 270K rows, 27 ms). The index leaves out ArbOS's
       // start-of-block txs, as the explorer's lists do.
+      // max_threads = 2 (2026-12-12): a burst of cold wallets ran this on 16 threads each, 424 CPU-seconds in 10 minutes under
+      // the bulk workload; an ordinary hour is 163 copies and 11 CPU-seconds, so two threads cost the common copy nothing.
       await command(`INSERT INTO kept_txs SELECT * REPLACE (bitOr(keep, ${KEEP.WATCH_WALLET}) AS keep) FROM raw_txs
-        WHERE (block, tx_index) IN (SELECT block, tx_index FROM idx_wallet_txs WHERE wallet = {w:String} AND block >= {lo:UInt64}) AND ${TOUCH}`, { w, lo: Number(s.lo) });
+        WHERE (block, tx_index) IN (SELECT block, tx_index FROM idx_wallet_txs WHERE wallet = {w:String} AND block >= {lo:UInt64}) AND ${TOUCH} SETTINGS max_threads = 2`, { w, lo: Number(s.lo) });
       await command(`INSERT INTO kept_trades SELECT * REPLACE (bitOr(keep, ${KEEP.WATCH_WALLET}) AS keep) FROM ev_trades WHERE wallet = {w:String} AND NOT (sign = -1 AND keep = 0)`, { w });
       await save([x]);
     }
