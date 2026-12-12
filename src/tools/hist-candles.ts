@@ -138,7 +138,8 @@ async function missing(fromDate: string, fix = false, curvesUntil = 0, toDate = 
   const [gt] = await rows<{ t: number }>(curvesUntil
     ? "SELECT toUnixTimestamp(max(time)) + 1 AS t FROM kept_swaps WHERE venue = 'curve' AND time >= toDateTime({from:UInt32}) AND block < {g:UInt64}"
     : "SELECT toUnixTimestamp(min(time)) AS t FROM ev_swaps WHERE block >= {g:UInt64} AND block < {g:UInt64} + 1000", { g: g.block, from });
-  const golive = toTs ? Math.min(toTs, Number(gt.t)) : Number(gt.t), r = { from, g: g.block, gt: golive };
+  const golive = toTs ? Math.min(toTs, Number(gt.t) || toTs) : Number(gt.t), // (gt.t is 0 once ev_swaps no longer holds go-live: its 14-day TTL)
+     r = { from, g: g.block, gt: golive };
   const traded = await rows<{ pool: string }>(fix ? "SELECT DISTINCT pool FROM hist_fix"
     : `SELECT DISTINCT pool FROM kept_swaps WHERE time >= toDateTime({from:UInt32}) AND block < {g:UInt64}${upto} AND venue ${curvesUntil ? "=" : "!="} 'curve'`, r);
   const candled = new Set(fix ? [] : (await rows<{ pool: string }>(
