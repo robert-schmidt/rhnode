@@ -51,7 +51,7 @@ export function page(title: string, body: Html, opts: { q?: string; refresh?: nu
   return html`<!doctype html>
 <html lang="en"${cfg.explorer.ga ? html` data-ga="${cfg.explorer.ga}"` : ""}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${opts.live ? html`<noscript>${refresh}</noscript>` : refresh}
 <title>${title} · Robinhood Chain Explorer</title>${FAVICON ? html`<link rel="icon" type="${FAVICON.type}" href="${FAVICON.path}">` : ""}<link rel="stylesheet" href="${CSS_PATH}">${cfg.explorer.ga ? html`<script src="https://www.googletagmanager.com/gtag/js?id=${cfg.explorer.ga}" async></script>` : ""}<script src="${JS_PATH}" defer></script>
-<meta name="description" content="Robinhood Chain (4663) block explorer served from our own node and indexer."></head>
+<meta name="description" content="Robinhood Chain (4663) block explorer served from our own node and indexer."><!--rhh--></head>
 <body><header><div class="bar"><a class="brand" href="/">${LOGO ? html`<img src="${LOGO.path}" alt="" width="28" height="28">` : ""}Robinhood <span>Chain</span> Explorer</a>
 <form action="/search" method="get" role="search"><input name="q" value="${opts.q ?? ""}" maxlength="100" placeholder="Block, tx hash, address or token" aria-label="Search" autocomplete="off" enterkeyhint="search"><button>Search</button></form></div></header>
 <main>${body}</main>
@@ -60,6 +60,9 @@ ${cfg.explorer.credit ? html`<a href="${cfg.explorer.credit.url}" rel="noopener"
 <a href="${REPO}" rel="noopener">${REPO.replace("https://", "")}</a> · <a href="/about">about</a> · <a href="/access">access</a> · <a href="/health">status</a><!--rhx--></footer>
 </body></html>`.s;
 }
+
+/** Per-page head tags (canonical, social) into the slot before </head>; "" takes the slot out. Like withToken, after the cache. */
+export const withHead = (page: string, meta: string) => (meta ? page.replace(/<meta name="description"[^>]*>/, "") : page).replace("<!--rhh-->", () => meta);
 
 /** The visitor's own access token in the footer, with a copy link (live.js). Pages are cached for everyone, so it goes in
  *  per request, from the visitor's cookie; "" takes the slot out. */

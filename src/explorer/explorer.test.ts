@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { compact, html, JS_PATH, page, units, withToken } from "./html.ts";
-import { explorer, route } from "./index.ts";
+import { compact, html, JS_PATH, page, units, withHead, withToken } from "./html.ts";
+import { explorer, route, seoHead } from "./index.ts";
 import { failState } from "./pages.ts";
 
 const XSS = `"><script>alert(1)</script><img src=x onerror=alert(1)>`;
@@ -195,4 +195,12 @@ test("EXPLORER_GA: pages load gtag.js and name the id for live.js only when it i
     const p = page("x", html``);
     assert.ok(p.includes('data-ga="G-TEST1234"') && p.includes('src="https://www.googletagmanager.com/gtag/js?id=G-TEST1234" async'));
   } finally { e.ga = ""; }
+});
+
+test("seo: every page has the head slot; it is empty without EXPLORER_URL and never takes a page's own text", () => {
+  const out = page("About", html`<p>x</p>`);
+  assert.equal(out.split("<!--rhh-->").length - 1, 1);
+  assert.equal(seoHead("/"), ""); // EXPLORER_URL is unset in tests
+  assert.ok(!withHead(out, seoHead("/about")).includes("<!--rhh-->"));
+  assert.ok(withHead(out, "<link rel=\"canonical\" href=\"https://x\">").includes("canonical"));
 });

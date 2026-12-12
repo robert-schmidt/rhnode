@@ -87,6 +87,9 @@ export const cfg = {
      *  other: none). Only https links. */
     tokenLinks: (env.EXPLORER_TOKEN_LINKS ?? "").split(";").map((e) => e.trim().split("|"))
       .filter((c) => c.length === 3 && /^https:\/\/[^\s"<>]+$/.test(c[2])).map(([icon, text, url]) => ({ icon, text, url })),
+    /** Optional: the explorer's public origin (https://host, no path): canonical and social tags on the open pages, the sitemap and
+     *  robots.txt's Sitemap line use it; none when unset (the Host header is never trusted for it). */
+    url: /^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(env.EXPLORER_URL ?? "") ? env.EXPLORER_URL!.toLowerCase() : "",
     /** Optional Google Analytics 4 measurement id (G-…): every page loads gtag.js and the CSP admits Google's hosts; none when unset. */
     ga: /^G-[A-Z0-9]{4,20}$/.test(env.EXPLORER_GA ?? "") ? env.EXPLORER_GA! : "",
     /** Optional: a GitHub token (no scopes) lifts the keyless 60 requests/h. Never logged. */

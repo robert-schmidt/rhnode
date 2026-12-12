@@ -3,7 +3,7 @@
 // block or tx for a day, live pages for seconds) and concurrent misses for one page share one render. Each client IP
 // gets a token bucket for cache misses only, so a cached page costs nothing; nginx limits raw request rates in front.
 import type http from "node:http";
-import { CSS, CSS_PATH, FAVICON, html, JS, JS_PATH, LOGO, page, REPO, site, withToken, type Html } from "./html.ts";
+import { CSS, CSS_PATH, FAVICON, html, JS, JS_PATH, LOGO, page, REPO, site, withHead, withToken, type Html } from "./html.ts";
 import { challenge, claim, CODE_PREFIX, codeOf, gated, guest, GUEST_S, guestOf, mint, passOf, REPO_NAME, verify } from "./gate.ts";
 import { cfg } from "../config.ts";
 import { connect } from "../bus.ts";
@@ -14,6 +14,7 @@ const SECURITY = {
   // with EXPLORER_GA, Google Analytics' hosts too (gtag.js, and where it sends hits); live.js starts it, no inline script
   "content-security-policy": ((g) => `default-src 'none'; style-src 'self'; script-src 'self'${g ? " https://www.googletagmanager.com" : ""}; connect-src 'self'${g ? " https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com" : ""}; img-src 'self' data:${g ? " https://*.google-analytics.com https://*.googletagmanager.com" : ""}; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`)(cfg.explorer.ga),
   "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "x-frame-options": "DENY",
+  "strict-transport-security": "max-age=31536000", // the pages are https-only (browsers ignore it over plain http)
 };
 const HASH = /^0x[0-9a-fA-F]{64}$/, ADDR = /^0x[0-9a-fA-F]{40}$/, NUM = /^\d{1,12}$/;
 
@@ -73,6 +74,18 @@ const HOME = /^\/(\?range=|live$|charts\?|about$)/;
 /** EXPLORER_OPEN=links (2026-12-03): what a wallet's explorer link opens (EIP-3091: /tx, /block, /address; /token redirects to
  *  /address), the first page only. Paging and fragments (early buyers, hints) stay gated: they leave the page without them. */
 const LINKS = /^\/(tx|block|address)\/[^?]+$/;
+// The open pages' own titles and descriptions (the shell used to say "Loading"; every page shared one description), and the
+// canonical/social tags built from EXPLORER_URL (the same address for ?range= variants).
+const SEO: Record<string, [string, string]> = {
+  "/": ["Latest blocks and transactions", "Live blocks, transactions and charts for Robinhood Chain (4663), read from our own node and indexer."],
+  "/about": ["About", "What this independent Robinhood Chain (4663) explorer reads, how fresh it is, and which pages are open."],
+};
+export function seoHead(path: string): string {
+  const e = SEO[path];
+  if (!cfg.explorer.url || !e) return "";
+  const u = cfg.explorer.url + path;
+  return html`<meta name="description" content="${e[1]}"><link rel="canonical" href="${u}"><meta property="og:type" content="website"><meta property="og:site_name" content="Robinhood Chain Explorer"><meta property="og:title" content="${e[0]} · Robinhood Chain Explorer"><meta property="og:description" content="${e[1]}"><meta property="og:url" content="${u}"><meta name="twitter:card" content="summary">`.s;
+}
 /** Served as they are (no shell): what live.js fetches into a page. */
 const FRAGMENT = /^\/(live$|hint\/|charts\?|early\/)/;
 // the footer's line about our own L1 node follows l1proxy's state
@@ -138,7 +151,11 @@ export async function explorer(req: http.IncomingMessage, res: http.ServerRespon
   }
   if (url.pathname === "/robots.txt") {
     res.writeHead(200, { "content-type": "text/plain" });
-    res.end("User-agent: *\nDisallow: /search\nDisallow: /live\nDisallow: /address/\nDisallow: /tx/\nDisallow: /block/\nDisallow: /token/\nCrawl-delay: 2\n"); return true;
+    res.end("User-agent: *\nDisallow: /search\nDisallow: /live\nDisallow: /address/\nDisallow: /tx/\nDisallow: /block/\nDisallow: /token/\nCrawl-delay: 2\n" + (cfg.explorer.url ? `Sitemap: ${cfg.explorer.url}/sitemap.xml\n` : "")); return true;
+  }
+  if (url.pathname === "/sitemap.xml" && cfg.explorer.url) { // the open pages only; block/tx/address/token pages are gated and disallowed
+    res.writeHead(200, { "content-type": "application/xml; charset=utf-8", "cache-control": "public, max-age=3600", ...SECURITY });
+    res.end(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${Object.keys(SEO).map((p) => `<url><loc>${cfg.explorer.url}${p}</loc></url>`).join("")}</urlset>\n`); return true;
   }
   if (url.pathname === "/favicon.ico") {
     if (!FAVICON) { res.writeHead(204); res.end(); return true; }
@@ -172,9 +189,9 @@ export async function explorer(req: http.IncomingMessage, res: http.ServerRespon
   // swaps its <main> in. Fragments, error pages and a page that is already cached are served as they are.
   if (shell) {
     const src = url.pathname + url.search, nojs = `${src}${url.search ? "&" : "?"}full=1`;
-    send(res, 200, "Loading", html`<div id="fill" data-src="${src}"><p class="muted">Loading…</p></div>
+    send(res, 200, SEO[url.pathname]?.[0] ?? "Loading", html`${SEO[url.pathname] ? html`<h1>${SEO[url.pathname][0]}</h1><p class="muted">${SEO[url.pathname][1]}</p>` : ""}<div id="fill" data-src="${src}"><p class="muted">Loading…</p></div>
 <noscript><meta http-equiv="refresh" content="0;url=${nojs}"><p><a href="${nojs}">Open this page</a> (without JavaScript it loads in one go).</p></noscript>`,
-      [], token);
+      [], token, seoHead(url.pathname));
     return true;
   }
 
@@ -196,7 +213,7 @@ export async function explorer(req: http.IncomingMessage, res: http.ServerRespon
     }
   }
   if (out.redirect) { res.writeHead(302, { location: out.redirect, "cache-control": "no-store", ...SECURITY }); res.end(); return true; }
-  const body = withToken(out.body, token);
+  const body = withHead(withToken(out.body, token), seoHead(url.pathname));
   res.writeHead(out.status, {
     "content-type": "text/html; charset=utf-8", "content-length": Buffer.byteLength(body), vary: "x-rhx-fill",
     "cache-control": `${pub && !token ? "public" : "private"}, ${out.ttl >= IMMUTABLE_S ? "max-age=86400, immutable" : `max-age=${Math.min(out.ttl, 60)}`}`, ...SECURITY,
@@ -213,8 +230,8 @@ const cookies = (req: http.IncomingMessage) => Object.fromEntries((req.headers.c
 const cookie = (name: string, v: string, maxAge: number) => `${name}=${v}; Path=/; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=Lax`;
 const YEAR = 31_536_000;
 
-function send(res: http.ServerResponse, status: number, title: string, body: Html, setCookies: string[] = [], token: string | null = null) {
-  const s = withToken(page(title, body), token);
+function send(res: http.ServerResponse, status: number, title: string, body: Html, setCookies: string[] = [], token: string | null = null, head = "") {
+  const s = withHead(withToken(page(title, body), token), head);
   res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...(setCookies.length ? { "set-cookie": setCookies } : {}), ...SECURITY });
   res.end(s);
 }

@@ -15,6 +15,7 @@ header input, main input { flex: 1; min-width: 0; padding: 8px 10px; border: 1px
 header button, main button { padding: 8px 14px; border: 0; border-radius: 6px; background: var(--acc); color: #fff; font: inherit; cursor: pointer; }
 main { max-width: 1400px; margin: 0 auto; padding: 16px; min-width: 0; }
 footer { max-width: 1400px; margin: 24px auto; padding: 16px; color: var(--muted); font-size: 13px; border-top: 1px solid var(--line); }
+@media (pointer: coarse), (max-width: 640px) { footer a { display: inline-block; padding: 0 6px; line-height: 2.8; } } /* finger-sized rows: the links were 15 px tall in a wrapped run */
 h1 { font-size: 22px; margin: 8px 0 12px; } h2 { font-size: 17px; margin: 24px 0 8px; } h3 { font-size: 15px; margin: 18px 0 6px; }
 .tw { overflow-x: auto; background: var(--card); border: 1px solid var(--line); border-radius: 6px; }
 table { width: 100%; border-collapse: collapse; font-size: 14px; }
