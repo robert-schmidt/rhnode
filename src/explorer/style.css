@@ -122,3 +122,11 @@ figure.ch details summary { font-size: 12px; color: var(--muted); } figure.ch .t
 .act-trade:hover, .act-trade:focus-visible { filter: brightness(1.08); }
 .act-scan:hover, .act-scan:focus-visible { background: var(--tag); }
 @media (prefers-reduced-motion: reduce) { .act { transition: none; } .act:hover { transform: none; } }
+/* the referral dialog on token pages (live.js) */
+dialog#ref { border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--fg); padding: 0; width: min(22rem, calc(100vw - 24px)); }
+dialog#ref::backdrop { background: rgb(0 0 0 / .6); }
+.refbox { padding: 18px; } .refbox h3 { margin: 0 0 8px; } .refbox p { margin: 0 0 12px; font-size: 14px; }
+.refcode { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); margin-bottom: 14px; }
+.refcode .mono { font-size: 20px; font-weight: 700; color: var(--acc); user-select: all; }
+.refgo { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.refgo button { border: 0; background: none; color: var(--muted); font: inherit; cursor: pointer; padding: 8px; }

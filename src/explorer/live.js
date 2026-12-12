@@ -248,3 +248,19 @@ document.addEventListener("click", (e) => {
   e.preventDefault();
   navigator.clipboard?.writeText(a.dataset.copy).then(() => { a.textContent = "copied"; setTimeout(() => { a.textContent = "copy"; }, 1500); }, () => {});
 });
+
+// A token-page button with a referral code (data-ref) opens the small dialog first: the code with a copy link, then the button's own
+// address. Without the script the button is an ordinary link. Native <dialog>: Escape and the focus trap are the browser's.
+document.addEventListener("click", (e) => {
+  const t = e.target instanceof Element ? e.target : null, box = document.getElementById("ref");
+  if (!t || !box || !(box instanceof HTMLDialogElement)) return;
+  if (t === box || t.id === "ref-close" || t.id === "ref-go") { box.close(); return; } // the backdrop is a click on the dialog itself
+  const a = t.closest("a[data-ref]");
+  if (!a || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  e.preventDefault();
+  document.getElementById("ref-t").textContent = a.textContent.trim();
+  document.getElementById("ref-code").textContent = a.dataset.ref;
+  document.getElementById("ref-copy").dataset.copy = a.dataset.ref;
+  document.getElementById("ref-go").href = a.href;
+  box.showModal();
+});

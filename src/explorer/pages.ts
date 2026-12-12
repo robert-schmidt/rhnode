@@ -429,7 +429,10 @@ export async function address(rpc: Rpc, a: string, q: URLSearchParams): Promise<
   const title = tok ? `${tok.name || tok.symbol || "Token"} (${tok.symbol})` : isContract ? "Contract" : "Address";
   return { status: 200, title: `${title} ${short(a)}`, refresh: cov.from && !txb && !tfb ? 60 : undefined, body: html`
 ${tok && cfg.explorer.tokenLinks.length ? html`<div class="ttl"><h1>${title}</h1><div class="acts">${cfg.explorer.tokenLinks.map((l) =>
-  html`<a class="act act-${l.icon}" href="${l.url.replaceAll("{token}", a)}" target="_blank" rel="noopener sponsored">${Object.hasOwn(ICONS, l.icon) ? ICONS[l.icon] : ""}${l.text}</a>`)}</div></div>` : html`<h1>${title}</h1>`}<p class="mono wrap">${a}</p>
+  html`<a class="act act-${l.icon}" href="${l.url.replaceAll("{token}", a)}" target="_blank" rel="noopener sponsored"${l.code ? html` data-ref="${l.code}"` : ""}>${Object.hasOwn(ICONS, l.icon) ? ICONS[l.icon] : ""}${l.text}</a>`)}</div></div>${cfg.explorer.tokenLinks.some((l) => l.code) ? html`<dialog id="ref" aria-labelledby="ref-t"><div class="refbox"><h3 id="ref-t"></h3>
+<p>This link carries a referral code. If the service asks for a code when you sign up, use this one; it is only worth entering before your first trade.</p>
+<div class="refcode"><span class="mono" id="ref-code"></span> <a href="#" id="ref-copy" data-copy="">copy</a></div>
+<div class="refgo"><a id="ref-go" class="act act-trade" target="_blank" rel="noopener sponsored" href="#">Continue</a> <button type="button" id="ref-close">Close</button></div></div></dialog>` : ""}` : html`<h1>${title}</h1>`}<p class="mono wrap">${a}</p>
 <dl>${tok && !big(bal) ? "" : html`<dt>ETH balance</dt><dd>${eth(big(bal))}</dd>`}
 ${fund.labels.get(a) ? html`<dt>Label</dt><dd>${flag(fund.labels.get(a))}</dd>` : ""}
 <dt>Type</dt><dd>${isContract ? html`Contract${c?.kind ? html` <span class="tag">${c.kind}</span>` : ""}` : "Account (EOA)"}</dd>
