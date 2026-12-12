@@ -429,7 +429,7 @@ export async function address(rpc: Rpc, a: string, q: URLSearchParams): Promise<
   const title = tok ? `${tok.name || tok.symbol || "Token"} (${tok.symbol})` : isContract ? "Contract" : "Address";
   return { status: 200, title: `${title} ${short(a)}`, refresh: cov.from && !txb && !tfb ? 60 : undefined, body: html`
 ${tok && cfg.explorer.tokenLinks.length ? html`<div class="ttl"><h1>${title}</h1><div class="acts">${cfg.explorer.tokenLinks.map((l) =>
-  html`<a class="act act-${l.icon}" href="${l.url.replaceAll("{token}", a)}" target="_blank" rel="noopener">${Object.hasOwn(ICONS, l.icon) ? ICONS[l.icon] : ""}${l.text}</a>`)}</div></div>` : html`<h1>${title}</h1>`}<p class="mono wrap">${a}</p>
+  html`<a class="act act-${l.icon}" href="${l.url.replaceAll("{token}", a)}" target="_blank" rel="noopener sponsored">${Object.hasOwn(ICONS, l.icon) ? ICONS[l.icon] : ""}${l.text}</a>`)}</div></div>` : html`<h1>${title}</h1>`}<p class="mono wrap">${a}</p>
 <dl>${tok && !big(bal) ? "" : html`<dt>ETH balance</dt><dd>${eth(big(bal))}</dd>`}
 ${fund.labels.get(a) ? html`<dt>Label</dt><dd>${flag(fund.labels.get(a))}</dd>` : ""}
 <dt>Type</dt><dd>${isContract ? html`Contract${c?.kind ? html` <span class="tag">${c.kind}</span>` : ""}` : "Account (EOA)"}</dd>
@@ -621,6 +621,7 @@ Logs${at("trace") != null ? " and call traces" : ""} are kept ${ttl?.d || cfg.ra
 <h2>What is open</h2>
 <p>${!gated ? "Everything: no token needed." : html`${open.has("home") ? "The home page with its live feed and charts, and this page, are open to everyone. " : ""}${open.has("cached")
   ? "So is any page somebody opened a moment ago (a copy that is already rendered costs nothing to send). " : ""}Block, transaction, address and token pages read our node and index for each request, so they need a free <a href="/access">access token</a>${cfg.explorer.passes.size ? ", or a visit through a site that links here for its own users" : ""}.`}</p>
+${cfg.explorer.tokenLinks.length ? html`<p class="muted small">The buttons on token pages lead to other services; some of those links carry a referral code, and their operator may be paid when you sign up.</p>` : ""}
 <p class="muted small">The same facts as JSON: <a href="/health">/health</a>. Source: <a href="${REPO}" rel="noopener">${REPO.replace("https://", "")}</a>.</p>` };
 }
 
