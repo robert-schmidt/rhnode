@@ -13,6 +13,9 @@
 // is in it, so its first run also gave the Pons curves quoted in a stock token theirs, through a bridge as --missing
 // does for a token/token pool (they had none before go-live: --missing leaves curves out; NVDA 32K curves, SPCX 15K,
 // SPY 7K…, 3M+ swaps). A curve whose swaps were all dust is read again each run and stays without.
+// `--to <date>` (2026-12-12, main run only): stop at that date instead of go-live, with its own cursor 'hist_candles_pre', for the
+// months before the default start: `hist-candles.ts --to 2026-09-01 2026-06-01` priced June..August (kept_swaps goes back to 2026-05-22)
+// without adding Sep-Nov a second time (candle rows are summed).
 // `node src/tools/hist-candles.ts [--missing|--fix|--curves <until-block>] [from-date]` (default 2026-09-01) up to go-live; the full run resumes at
 // ctl_cursors 'hist_candles', --missing by leaving out the pools that have candles by then. `--fix` re-prices only the
 // (pool, minute)s listed in table hist_fix into hist_fix_prices (both made by hand, rows like hist_prices), to be checked
@@ -41,10 +44,12 @@ export function ethUsdAt(keys: number[], med: Map<number, number>, block: number
   return keys.length ? med.get(keys[Math.max(0, at)])! : null;
 }
 
-async function main(fromDate: string) {
-  const from = Math.floor(Date.parse(`${fromDate}T00:00:00Z`) / 1000);
+async function main(fromDate: string, toDate = "") {
+  const from = Math.floor(Date.parse(`${fromDate}T00:00:00Z`) / 1000), to = toDate ? Math.floor(Date.parse(`${toDate}T00:00:00Z`) / 1000) : 4294967295;
+  if (!(to > from)) throw new Error("hist-candles: --to must be after the from-date");
+  const cursor = toDate ? "hist_candles_pre" : "hist_candles", tag = toDate ? `${fromDate}..${toDate}` : fromDate;
   const [g] = await rows<{ block: string }>("SELECT block FROM ctl_cursors FINAL WHERE name = 'golive'");
-  const golive = Number(g.block), r = { from, g: golive };
+  const golive = Number(g.block), r = { from, to, g: golive };
   // A long read streams for minutes: its own client, so the shared one's 60 s timeout doesn't cut it.
   const long = createClient({ ...cfg.clickhouse, request_timeout: 3_600_000, clickhouse_settings: { workload: "bulk" } });
 
@@ -57,7 +62,7 @@ async function main(fromDate: string) {
   for (const pool of ethPools) {
     const rs = await long.query({
       query: `SELECT ${SWAP_COLS} FROM kept_swaps AS s FINAL
-        WHERE s.pool = {p:String} AND s.time >= toDateTime({from:UInt32}) - INTERVAL 1 DAY AND s.block < {g:UInt64} AND s.sign = 1 ORDER BY s.block, s.log_index`,
+        WHERE s.pool = {p:String} AND s.time >= toDateTime({from:UInt32}) - INTERVAL 1 DAY AND s.time < toDateTime({to:UInt32}) + INTERVAL 1 DAY AND s.block < {g:UInt64} AND s.sign = 1 ORDER BY s.block, s.log_index`,
       query_params: { ...r, p: pool.pool }, format: "JSONEachRow",
     });
     for await (const chunk of rs.stream()) for (const row of chunk) {
@@ -69,11 +74,11 @@ async function main(fromDate: string) {
   }
   const med = new Map([...byBucket].map(([b, ps]) => [b, ps.sort((x, y) => x - y)[Math.floor(ps.length / 2)]]));
   const keys = [...med.keys()].sort((a, b) => a - b);
-  console.log(`[hist-candles] ${fromDate} (${from}) .. go-live ${golive}; ETH/USD in ${keys.length} buckets from ${ethPools.length} pools`);
+  console.log(`[hist-candles] ${tag} (${from}) .. ${toDate ? toDate : `go-live ${golive}`}; ETH/USD in ${keys.length} buckets from ${ethPools.length} pools`);
 
   const decimals = new Map<string, number>(Object.entries(QUOTE_DECIMALS));
-  const [c] = await rows<{ block: string; hash: string }>("SELECT block, hash FROM ctl_cursors FINAL WHERE name = 'hist_candles'");
-  const start = c?.hash === fromDate ? Number(c.block) : 0;
+  const [c] = await rows<{ block: string; hash: string }>("SELECT block, hash FROM ctl_cursors FINAL WHERE name = {n:String}", { n: cursor });
+  const start = c?.hash === tag ? Number(c.block) : 0;
   let swaps = 0, priced = 0;
   const t0 = Date.now();
   for (let i = start; i < 256; i++) {
@@ -95,14 +100,14 @@ async function main(fromDate: string) {
           tx_from: s.tx_from, verified: s.verified, sign: 1,
         });
       }
-      await insert("hist_prices", out, `hist-candles:${fromDate}:${pre}:${n++}`);
+      await insert("hist_prices", out, `hist-candles:${tag}:${pre}:${n++}`);
       swaps += buf.length; priced += out.length; buf = [];
     };
     const pools = new Map((await rows<PoolRow>(
       "SELECT pool, token0, token1, verified FROM pools FINAL PREWHERE pool LIKE {like:String} WHERE ok = 1", { like: `${pre}%` })).map((p) => [p.pool, p]));
     const rs = await long.query({
       query: `SELECT ${SWAP_COLS} FROM kept_swaps AS s FINAL
-        WHERE s.pool LIKE {like:String} AND s.time >= toDateTime({from:UInt32}) AND s.block < {g:UInt64} AND s.sign = 1
+        WHERE s.pool LIKE {like:String} AND s.time >= toDateTime({from:UInt32}) AND s.time < toDateTime({to:UInt32}) AND s.block < {g:UInt64} AND s.sign = 1
         ORDER BY s.pool, s.block, s.log_index`,
       query_params: { ...r, like: `${pre}%` }, format: "JSONEachRow",
     });
@@ -111,7 +116,7 @@ async function main(fromDate: string) {
       if (buf.length >= FLUSH) await flush();
     }
     if (buf.length) await flush();
-    await ch.insert({ table: "ctl_cursors", values: [{ name: "hist_candles", block: i + 1, hash: fromDate, version: Date.now() }], format: "JSONEachRow" });
+    await ch.insert({ table: "ctl_cursors", values: [{ name: cursor, block: i + 1, hash: tag, version: Date.now() }], format: "JSONEachRow" });
     console.log(JSON.stringify({ at: new Date().toISOString(), slice: pre, swaps, priced, s: Math.round((Date.now() - t0) / 1000) }));
   }
   console.log(`[hist-candles] done: ${swaps} swaps, ${priced} priced, ${Math.round((Date.now() - t0) / 1000)} s`);
@@ -201,9 +206,13 @@ async function missing(fromDate: string, fix = false, curvesUntil = 0) {
 }
 
 if (import.meta.main) {
-  const args = process.argv.slice(2), fix = args[0] === "--fix", curves = args[0] === "--curves" ? Number(args[1]) : 0, miss = fix || args[0] === "--missing";
+  const args = process.argv.slice(2);
+  const ti = args.indexOf("--to"), toDate = ti >= 0 ? args.splice(ti, 2)[1] ?? "" : "";
+  if (ti >= 0 && !/^\d{4}-\d{2}-\d{2}$/.test(toDate)) throw new Error("usage: hist-candles.ts --to <yyyy-mm-dd> [from-date]");
+  const fix = args[0] === "--fix", curves = args[0] === "--curves" ? Number(args[1]) : 0, miss = fix || args[0] === "--missing";
+  if (toDate && (miss || curves)) throw new Error("hist-candles: --to belongs to the main run only");
   if (args[0] === "--curves" && !(curves > 0)) throw new Error("usage: hist-candles.ts --curves <until-block> [from-date]");
   const date = (curves ? args[2] : miss ? args[1] : args[0]) ?? "2026-09-01";
-  await workload.run("bulk", () => (miss || curves ? missing(date, fix, curves) : main(date)));
+  await workload.run("bulk", () => (miss || curves ? missing(date, fix, curves) : main(date, toDate)));
   process.exit(0); // own exit: open sockets would keep a one-off alive
 }
