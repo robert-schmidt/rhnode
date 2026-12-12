@@ -261,6 +261,7 @@ document.addEventListener("click", (e) => {
   document.getElementById("ref-t").textContent = a.textContent.trim();
   document.getElementById("ref-code").textContent = a.dataset.ref;
   document.getElementById("ref-copy").dataset.copy = a.dataset.ref;
+  document.getElementById("ref-note").textContent = a.dataset.note || "";
   document.getElementById("ref-go").href = a.href;
   box.showModal();
 });

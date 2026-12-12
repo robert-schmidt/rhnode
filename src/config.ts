@@ -83,11 +83,11 @@ export const cfg = {
     /** Optional, with passes: the site whose signed-in users come in by a pass, "name|https://url", named on /access as
      *  the second free way in; none when unset. */
     passSite: link(env.EXPLORER_PASS_SITE),
-    /** Buttons on token pages: `icon|text|url[|code];…` (a code: the button opens a small dialog with it and a copy link first), {token} in the url is the token's address; icon `trade` or `scan` (any
+    /** Buttons on token pages: `icon|text|url[|code[|note]];…` (a code: the button opens a small dialog with it and a copy link first; a note: one more sentence in it), {token} in the url is the token's address; icon `trade` or `scan` (any
      *  other: none). Only https links. */
     tokenLinks: (env.EXPLORER_TOKEN_LINKS ?? "").split(";").map((e) => e.trim().split("|"))
-      .filter((c) => (c.length === 3 || c.length === 4) && /^https:\/\/[^\s"<>]+$/.test(c[2]) && (c[3] === undefined || /^[A-Za-z0-9_-]{2,32}$/.test(c[3])))
-      .map(([icon, text, url, code]) => ({ icon, text, url, code: code ?? "" })),
+      .filter((c) => c.length >= 3 && c.length <= 5 && /^https:\/\/[^\s"<>]+$/.test(c[2]) && (!c[3] || /^[A-Za-z0-9_-]{2,32}$/.test(c[3])) && (c[4] ?? "").length <= 240)
+      .map(([icon, text, url, code, note]) => ({ icon, text, url, code: code ?? "", note: note ?? "" })),
     /** Optional: the explorer's public origin (https://host, no path): canonical and social tags on the open pages, the sitemap and
      *  robots.txt's Sitemap line use it; none when unset (the Host header is never trusted for it). */
     url: /^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(env.EXPLORER_URL ?? "") ? env.EXPLORER_URL!.toLowerCase() : "",
