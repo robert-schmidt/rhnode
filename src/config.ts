@@ -37,6 +37,12 @@ const int = (v: string | undefined, d: number) => (v === undefined || v === "" ?
 export const cfg = {
   profile,
   upstreamHttp: parseUpstreams(env.UPSTREAM_HTTP ?? FREE_HTTP),
+  /** Concurrent requests allowed to our own node before the API fails calls over to a public endpoint (2026-12-15: a
+   *  traffic burst piled hundreds of eth_getLogs/eth_call requests onto Nitro at once — its 1000 rps budget admits a
+   *  burst fine, but each call then competed for Nitro's own CPU and blew past our 10 s client timeout, which stalled
+   *  /health and anything else sharing that path). ponytail: a flat guess, not measured against Nitro's real
+   *  capacity; raise it if normal traffic starts failing over needlessly, lower it if Nitro still backs up. */
+  nodeMaxInflight: int(env.NODE_MAX_INFLIGHT, 16),
   /** v4 pool lookups (one whole-range eth_getLogs per pool, ~1 KB): Tenderly is the free endpoint that allows it.
    *  ponytail: no fallback; if it fails the pool is retried an hour later. Fallback = official RPC in 10M-block windows. */
   lookupHttp: parseUpstreams(env.LOOKUP_HTTP ?? "https://robinhood-chain.gateway.tenderly.co|5"),

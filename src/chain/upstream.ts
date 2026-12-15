@@ -22,16 +22,25 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
  *  `budget`: where the rate budgets live, two numbers an endpoint in list order (tokens, when they were counted). A process
  *  that runs several threads gives each the same shared memory (a Float64Array on a SharedArrayBuffer), so together they
  *  spend one budget per endpoint instead of one each. ponytail: read-then-write, not atomic: two threads can take the
- *  same last token (one call over). */
-export function upstream(list: Upstream[], opts: { timeoutMs?: number; attempts?: number; ordered?: boolean; budget?: Float64Array } = {}) {
+ *  same last token (one call over).
+ *  `maxInflight`/`inflight`: a concurrency cap on the node endpoint only (rps alone doesn't limit how many calls are
+ *  in flight at once - a generous budget like the node's 1000 rps lets a whole burst through together, and each one
+ *  then competes for the node's own CPU; see cfg.nodeMaxInflight). `inflight` is shared the same way as `budget`. */
+export function upstream(list: Upstream[], opts: { timeoutMs?: number; attempts?: number; ordered?: boolean; budget?: Float64Array; maxInflight?: number; inflight?: Int32Array } = {}) {
   if (!list.length) throw new Error("no upstream endpoints");
   const eps: Ep[] = list.map(({ url, rps }) => ({ host: new URL(url).host, url, rps, downUntil: 0, fails: 0, ok: 0, err: 0, nulls: 0 }));
   const b = opts.budget ?? new Float64Array(list.length * 2);
   eps.forEach((e, k) => { if (!b[2 * k + 1]) { b[2 * k] = e.rps; b[2 * k + 1] = Date.now(); } }); // full, unless another thread already runs it
+  const inflight = opts.inflight ?? new Int32Array(1);
+  const maxInflight = opts.maxInflight ?? Infinity;
   const node = list.find((u) => isNitro(u.url));
   if (node) { watchNitro(node.url); opts = { ...opts, ordered: true }; }
   // blk: the block a call reads (a hash parses past any head, so it never counts)
-  const usable = (e: Ep, blk: number) => !(node && eps.length > 1 && e.url === node.url && !nitroSynced() && !(blk <= (nitro.head ?? -1)));
+  const isNode = (e: Ep) => node !== undefined && e.url === node.url;
+  const usable = (e: Ep, blk: number) => !(node && eps.length > 1 && isNode(e) && (Atomics.load(inflight, 0) >= maxInflight || (!nitroSynced() && !(blk <= (nitro.head ?? -1)))));
+  const grant = (e: Ep) => { if (isNode(e)) Atomics.add(inflight, 0, 1); };
+  /** Released in a `finally` so a thrown or returned result both free the node's slot. */
+  const release = (e: Ep) => { if (isNode(e)) Atomics.sub(inflight, 0, 1); };
   const attempts = opts.attempts ?? 30;
   let rr = 0;
   let id = 0;
@@ -47,6 +56,7 @@ export function upstream(list: Upstream[], opts: { timeoutMs?: number; attempts?
         if (e.downUntil <= now && b[2 * k] >= 1 && usable(e, blk)) {
           b[2 * k] -= 1;
           rr = (rr + i + 1) % eps.length;
+          grant(e);
           return e;
         }
       }
@@ -84,6 +94,8 @@ export function upstream(list: Upstream[], opts: { timeoutMs?: number; attempts?
         e.fails++;
         e.downUntil = Date.now() + Math.min(60_000, 250 * 2 ** e.fails);
         last = err instanceof RpcError ? err : new RpcError(e.host, `${method}: ${(err as Error).message}`);
+      } finally {
+        release(e);
       }
     }
     throw last;
@@ -113,6 +125,8 @@ export function upstream(list: Upstream[], opts: { timeoutMs?: number; attempts?
         e.fails++;
         e.downUntil = Date.now() + Math.min(60_000, 250 * 2 ** e.fails);
         last = err;
+      } finally {
+        release(e);
       }
     }
     throw last;
@@ -128,6 +142,7 @@ export function upstream(list: Upstream[], opts: { timeoutMs?: number; attempts?
       return headSeen;
     },
     stats: () => eps.map(({ host, ok, err, nulls, fails }) => ({ host, ok, err, nulls, down: fails > 0 })),
+    nodeInflight: () => Atomics.load(inflight, 0),
   };
 }
 export type Client = ReturnType<typeof upstream>;
