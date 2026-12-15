@@ -25,27 +25,43 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
  *  same last token (one call over).
  *  `maxInflight`/`inflight`: a concurrency cap on the node endpoint only (rps alone doesn't limit how many calls are
  *  in flight at once - a generous budget like the node's 1000 rps lets a whole burst through together, and each one
- *  then competes for the node's own CPU; see cfg.nodeMaxInflight). `inflight` is shared the same way as `budget`. */
-export function upstream(list: Upstream[], opts: { timeoutMs?: number; attempts?: number; ordered?: boolean; budget?: Float64Array; maxInflight?: number; inflight?: Int32Array } = {}) {
+ *  then competes for the node's own CPU; see cfg.nodeMaxInflight). `inflight` is shared the same way as `budget`.
+ *  `reservedCap`/`reservedInflight`/`priorityKey`: a slice of `maxInflight` set aside for one caller (cfg.nodeReservedKey),
+ *  so a burst from every other key - everyone shares what's left, `maxInflight - reservedCap` - can never starve it out.
+ *  The priority caller spends its reserved slots first and only competes for the general ones past that; nobody else
+ *  ever touches the reserved slots. `who` (the caller's API key, from main.ts) is optional: calls with none run general. */
+export function upstream(list: Upstream[], opts: { timeoutMs?: number; attempts?: number; ordered?: boolean; budget?: Float64Array; maxInflight?: number; inflight?: Int32Array; reservedCap?: number; reservedInflight?: Int32Array; priorityKey?: string } = {}) {
   if (!list.length) throw new Error("no upstream endpoints");
   const eps: Ep[] = list.map(({ url, rps }) => ({ host: new URL(url).host, url, rps, downUntil: 0, fails: 0, ok: 0, err: 0, nulls: 0 }));
   const b = opts.budget ?? new Float64Array(list.length * 2);
   eps.forEach((e, k) => { if (!b[2 * k + 1]) { b[2 * k] = e.rps; b[2 * k + 1] = Date.now(); } }); // full, unless another thread already runs it
-  const inflight = opts.inflight ?? new Int32Array(1);
+  const inflight = opts.inflight ?? new Int32Array(1); // the general pool
+  const reservedInflight = opts.reservedInflight ?? new Int32Array(1); // priorityKey only
   const maxInflight = opts.maxInflight ?? Infinity;
+  const reservedCap = opts.reservedCap ?? 0;
+  const generalCap = maxInflight - reservedCap;
   const node = list.find((u) => isNitro(u.url));
   if (node) { watchNitro(node.url); opts = { ...opts, ordered: true }; }
-  // blk: the block a call reads (a hash parses past any head, so it never counts)
   const isNode = (e: Ep) => node !== undefined && e.url === node.url;
-  const usable = (e: Ep, blk: number) => !(node && eps.length > 1 && isNode(e) && (Atomics.load(inflight, 0) >= maxInflight || (!nitroSynced() && !(blk <= (nitro.head ?? -1)))));
-  const grant = (e: Ep) => { if (isNode(e)) Atomics.add(inflight, 0, 1); };
-  /** Released in a `finally` so a thrown or returned result both free the node's slot. */
-  const release = (e: Ep) => { if (isNode(e)) Atomics.sub(inflight, 0, 1); };
+  const isPriority = (who?: string) => opts.priorityKey !== undefined && who === opts.priorityKey;
+  type Pool = "reserved" | "general" | "na" | null;
+  // blk: the block a call reads (a hash parses past any head, so it never counts). eps.length <= 1: no fallback to
+  // fail over to, so the only endpoint is never turned away (not synced, not capped).
+  const admitPool = (e: Ep, blk: number, who?: string): Pool => {
+    if (!isNode(e)) return "na";
+    if (eps.length <= 1) return "general";
+    if (!nitroSynced() && !(blk <= (nitro.head ?? -1))) return null;
+    if (isPriority(who) && Atomics.load(reservedInflight, 0) < reservedCap) return "reserved";
+    return Atomics.load(inflight, 0) < generalCap ? "general" : null;
+  };
+  const grant = (pool: Pool) => { if (pool === "reserved") Atomics.add(reservedInflight, 0, 1); else if (pool === "general") Atomics.add(inflight, 0, 1); };
+  /** Released in a `finally` so a thrown or returned result both free the slot it was granted from. */
+  const release = (pool: Pool) => { if (pool === "reserved") Atomics.sub(reservedInflight, 0, 1); else if (pool === "general") Atomics.sub(inflight, 0, 1); };
   const attempts = opts.attempts ?? 30;
   let rr = 0;
   let id = 0;
 
-  async function take(blk = Infinity): Promise<Ep> {
+  async function take(blk = Infinity, who?: string): Promise<{ e: Ep; pool: Pool }> {
     for (;;) {
       const now = Date.now();
       for (let i = 0; i < eps.length; i++) {
@@ -53,11 +69,12 @@ export function upstream(list: Upstream[], opts: { timeoutMs?: number; attempts?
         const since = b[2 * k + 1];
         b[2 * k + 1] = now;
         b[2 * k] = Math.min(e.rps, b[2 * k] + (Math.max(0, now - since) / 1000) * e.rps);
-        if (e.downUntil <= now && b[2 * k] >= 1 && usable(e, blk)) {
+        const pool = admitPool(e, blk, who);
+        if (e.downUntil <= now && b[2 * k] >= 1 && pool) {
           b[2 * k] -= 1;
           rr = (rr + i + 1) % eps.length;
-          grant(e);
-          return e;
+          grant(pool);
+          return { e, pool };
         }
       }
       await sleep(15);
@@ -65,11 +82,11 @@ export function upstream(list: Upstream[], opts: { timeoutMs?: number; attempts?
   }
 
   /** A result, retried across endpoints. `null` counts as "not there yet". */
-  async function call<T>(method: string, params: unknown[]): Promise<T> {
+  async function call<T>(method: string, params: unknown[], who?: string): Promise<T> {
     let last: unknown;
     const blk = typeof params[0] === "string" && /^0x[0-9a-f]+$/i.test(params[0]) ? Number(params[0]) : Infinity;
     for (let a = 0; a < attempts; a++) {
-      const e = await take(blk);
+      const { e, pool } = await take(blk, who);
       try {
         const res = await fetch(e.url, {
           method: "POST",
@@ -95,7 +112,7 @@ export function upstream(list: Upstream[], opts: { timeoutMs?: number; attempts?
         e.downUntil = Date.now() + Math.min(60_000, 250 * 2 ** e.fails);
         last = err instanceof RpcError ? err : new RpcError(e.host, `${method}: ${(err as Error).message}`);
       } finally {
-        release(e);
+        release(pool);
       }
     }
     throw last;
@@ -103,10 +120,10 @@ export function upstream(list: Upstream[], opts: { timeoutMs?: number; attempts?
 
   /** Proxy one JSON-RPC call as-is: the first endpoint that answers with a JSON-RPC response wins, errors included
    *  (a revert or "not found" is an answer). Only transport failures and rate/range limits move on to the next endpoint. */
-  async function forward(method: string, params: unknown[]): Promise<RpcReply> {
+  async function forward(method: string, params: unknown[], who?: string): Promise<RpcReply> {
     let last: unknown;
     for (let a = 0; a < Math.min(attempts, eps.length * 2); a++) {
-      const e = await take();
+      const { e, pool } = await take(Infinity, who);
       try {
         const res = await fetch(e.url, {
           method: "POST",
@@ -126,7 +143,7 @@ export function upstream(list: Upstream[], opts: { timeoutMs?: number; attempts?
         e.downUntil = Date.now() + Math.min(60_000, 250 * 2 ** e.fails);
         last = err;
       } finally {
-        release(e);
+        release(pool);
       }
     }
     throw last;
@@ -142,7 +159,8 @@ export function upstream(list: Upstream[], opts: { timeoutMs?: number; attempts?
       return headSeen;
     },
     stats: () => eps.map(({ host, ok, err, nulls, fails }) => ({ host, ok, err, nulls, down: fails > 0 })),
-    nodeInflight: () => Atomics.load(inflight, 0),
+    nodeInflight: () => Atomics.load(inflight, 0) + Atomics.load(reservedInflight, 0),
+    nodeReserved: () => Atomics.load(reservedInflight, 0),
   };
 }
 export type Client = ReturnType<typeof upstream>;

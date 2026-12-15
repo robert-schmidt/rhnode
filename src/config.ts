@@ -43,6 +43,11 @@ export const cfg = {
    *  /health and anything else sharing that path). ponytail: a flat guess, not measured against Nitro's real
    *  capacity; raise it if normal traffic starts failing over needlessly, lower it if Nitro still backs up. */
   nodeMaxInflight: int(env.NODE_MAX_INFLIGHT, 16),
+  /** One caller's key (cfg.api.keys name) that always gets NODE_RESERVED_SLOTS of nodeMaxInflight to itself - a floor,
+   *  not a ceiling: it draws from the shared rest too when that's free, nobody else ever touches its reserved slots.
+   *  Empty key = off (everyone shares nodeMaxInflight, same as before this existed). */
+  nodeReservedKey: env.NODE_RESERVED_KEY ?? "",
+  nodeReservedSlots: int(env.NODE_RESERVED_SLOTS, 4),
   /** v4 pool lookups (one whole-range eth_getLogs per pool, ~1 KB): Tenderly is the free endpoint that allows it.
    *  ponytail: no fallback; if it fails the pool is retried an hour later. Fallback = official RPC in 10M-block windows. */
   lookupHttp: parseUpstreams(env.LOOKUP_HTTP ?? "https://robinhood-chain.gateway.tenderly.co|5"),

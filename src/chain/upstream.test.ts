@@ -45,6 +45,43 @@ test("upstream: a flooded node fails over once its concurrency cap is hit", asyn
   assert.equal(rpc.nodeInflight(), 0, "released once the slow calls finish");
 });
 
+test("upstream: a reserved slot keeps the priority key served when everyone else saturates the rest", async () => {
+  const hosts: string[] = [];
+  const pending: ((v: Response) => void)[] = [];
+  globalThis.fetch = (async (url: string) => {
+    const host = new URL(url).host;
+    hosts.push(host);
+    if (host === "nitro:8547") return new Promise<Response>((resolve) => pending.push(resolve));
+    return new Response('{"result":"0x1"}');
+  }) as typeof fetch;
+  Object.assign(nitro, { since: 1, head: 999_999, behind: 0, bad: 0, moved: Date.now() });
+  const inflight = new Int32Array(new SharedArrayBuffer(4));
+  const reservedInflight = new Int32Array(new SharedArrayBuffer(4));
+  const rpc = upstream([{ url: "http://nitro:8547", rps: 1000 }, { url: "http://public.example", rps: 1000 }], {
+    maxInflight: 3, inflight, reservedCap: 1, reservedInflight, priorityKey: "priority-caller",
+  });
+
+  const g1 = rpc.forward("eth_getLogs", [{}]); // fills the general pool (maxInflight - reservedCap = 2)
+  const g2 = rpc.forward("eth_getLogs", [{}]);
+  await new Promise((r) => setTimeout(r, 20)); // let both land on nitro before the priority call races them
+  assert.equal(rpc.nodeInflight(), 2, "general pool full");
+
+  const p1 = rpc.forward("eth_getLogs", [{}], "priority-caller"); // general is full, but the priority key's own slot is still free
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(hosts.filter((h) => h === "nitro:8547").length, 3, "the priority call still reached the node");
+  assert.equal(rpc.nodeReserved(), 1);
+  assert.equal(rpc.nodeInflight(), 3, "node is now at the hard ceiling");
+
+  const overflow = await rpc.forward("eth_getLogs", [{}], "priority-caller"); // reserved AND general both full: even the priority key spills over
+  assert.equal(hosts.at(-1), "public.example");
+  assert.deepEqual(overflow, { result: "0x1" });
+
+  pending.splice(0).forEach((resolve) => resolve(new Response('{"result":"0x2"}')));
+  await Promise.all([g1, g2, p1]);
+  assert.equal(rpc.nodeInflight(), 0);
+  assert.equal(rpc.nodeReserved(), 0);
+});
+
 test("upstream: two clients on one budget spend it together", async () => {
   globalThis.fetch = (async () => new Response('{"result":"0x1"}')) as unknown as typeof fetch;
   const list = [{ url: "http://public.example", rps: 4 }], budget = new Float64Array(new SharedArrayBuffer(16));
