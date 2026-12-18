@@ -119,9 +119,12 @@ export function upstream(list: Upstream[], opts: { timeoutMs?: number; attempts?
   }
 
   /** Proxy one JSON-RPC call as-is: the first endpoint that answers with a JSON-RPC response wins, errors included
-   *  (a revert or "not found" is an answer). Only transport failures and rate/range limits move on to the next endpoint. */
+   *  (a revert or "not found" is an answer). Only transport failures and rate/range limits move on to the next endpoint.
+   *  With our node in the list only its `null` is final: a public endpoint a few blocks behind answers null for a tx the
+   *  stream already showed (a launch tx read while the node was capped or restarting, 2026-12-18), so that one rests
+   *  briefly and the call tries on, the node first; null only once every attempt said so. */
   async function forward(method: string, params: unknown[], who?: string): Promise<RpcReply> {
-    let last: unknown;
+    let last: unknown, nul: RpcReply | null = null;
     for (let a = 0; a < Math.min(attempts, eps.length * 2); a++) {
       const { e, pool } = await take(Infinity, who);
       try {
@@ -134,6 +137,7 @@ export function upstream(list: Upstream[], opts: { timeoutMs?: number; attempts?
         if (!res.ok) throw new RpcError(e.host, `HTTP ${res.status}`, res.status);
         const j = (await res.json()) as RpcReply;
         if (j.error && LIMITED.test(j.error.message ?? "")) throw new RpcError(e.host, `${method}: ${j.error.message}`, j.error.code);
+        if (node && !isNode(e) && !j.error && j.result == null) { e.nulls++; e.downUntil = Date.now() + 300; nul = { result: null }; continue; }
         e.ok++;
         e.fails = 0;
         return j.error ? { error: j.error } : { result: j.result ?? null };
@@ -146,6 +150,7 @@ export function upstream(list: Upstream[], opts: { timeoutMs?: number; attempts?
         release(pool);
       }
     }
+    if (nul) return nul;
     throw last;
   }
 

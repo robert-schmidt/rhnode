@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { lpRows, NPM_DEC, NPM_INC, V3_BURN, V3_MINT, V4_MODIFY, type LpLog } from "./lp.ts";
+import { lpRows, NPM_DEC, NPM_INC, V2_BURN, V2_MINT, V3_BURN, V3_MINT, V4_MODIFY, type LpLog } from "./lp.ts";
+
+const TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 
 const w = (v: bigint) => (v < 0n ? (1n << 256n) + v : v).toString(16).padStart(64, "0");
 const t = (v: bigint) => "0x" + w(v);
@@ -40,6 +42,20 @@ test("v4: ModifyLiquidity by pool id, signed delta, salt kept", () => {
   const rows = lpRows([{ address: MANAGER, topics: [V4_MODIFY, ID, a(PM)], data, log_index: 8 }], 9, "0xabc");
   assert.deepEqual(rows, [{ pool: ID, venue: 4, manager: MANAGER, owner: PM, nft: "", token_id: "0", tick_lower: -887220, tick_upper: 887220,
     salt: "0x" + w(42n), liquidity: "-77", block: 9, log_index: 8, tx_hash: "0xabc" }]);
+});
+
+test("v2: liquidity from the pair's LP-token mint/burn just before the event (not the 1000 lock, not feeTo's mint)", () => {
+  const TOKEN = "0x" + "77".repeat(20), FEE = "0x" + "88".repeat(20), Z = "0x" + "0".repeat(40);
+  const tr = (at: string, from: string, to: string, v: bigint, i: number): LpLog => ({ address: at, topics: [TRANSFER, a(from), a(to)], data: "0x" + w(v), log_index: i });
+  const minted = lpRows([tr(POOL, Z, FEE, 5n, 1), tr(POOL, Z, Z, 1000n, 2), tr(TOKEN, USER, POOL, 1n, 3), tr(POOL, Z, USER, 9000n, 4),
+    { address: POOL, topics: [V2_MINT, a(NPM)], data: "0x" + w(1n) + w(2n), log_index: 6 }], 9, "0xabc");
+  assert.deepEqual(minted, [{ pool: POOL, venue: 2, manager: POOL, owner: USER, nft: "", token_id: "0", tick_lower: 0, tick_upper: 0, salt: "",
+    liquidity: "9000", block: 9, log_index: 6, tx_hash: "0xabc" }]);
+  const burned = lpRows([tr(POOL, USER, POOL, 400n, 1), tr(POOL, POOL, Z, 400n, 2), tr(TOKEN, POOL, USER, 1n, 3),
+    { address: POOL, topics: [V2_BURN, a(NPM), a(USER)], data: "0x" + w(1n) + w(2n), log_index: 5 }], 9, "0xabc");
+  assert.deepEqual(burned.map((r) => [r.owner, r.liquidity, r.log_index]), [[USER, "-400", 5]]);
+  // a Mint with no LP-token mint before it (a contract borrowing the signature) is not a row
+  assert.deepEqual(lpRows([{ address: POOL, topics: [V2_MINT, a(NPM)], data: "0x" + w(1n) + w(2n), log_index: 1 }], 9, "0xabc"), []);
 });
 
 test("backfill: getLogs output grouped per tx, sorted by log index, so the NPM pairing holds", async () => {
