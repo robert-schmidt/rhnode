@@ -163,6 +163,7 @@ test("a gated explorer: the home page is open with EXPLORER_OPEN=home, a pass ma
     const n = new Map<string, number>(), { trialStore } = await import("./index.ts");
     trialStore({ get: async (k) => (n.has(k) ? String(n.get(k)) : null), incr: async (k) => { n.set(k, (n.get(k) ?? 0) + 1); return n.get(k)!; }, expire: async () => 1 });
     (cfg.explorer as { trial: number }).trial = 2;
+    (cfg.explorer as { trialRate: number }).trialRate = 0;
     const tx = (i: number) => `/tx/0x${String(i).repeat(64)}`, fill = { "x-rhx-fill": "1" };
     assert.equal((await get(tx(1))).status, 200); // the shell
     assert.equal([...n.values()].join(), "");
@@ -171,6 +172,13 @@ test("a gated explorer: the home page is open with EXPLORER_OPEN=home, a pass ma
     assert.equal([...n.values()].join(), "2");
     assert.equal((await get(tx(3))).headers.get("location"), "/access");
     assert.equal((await get(tx(3), fill)).headers.get("location"), "/access");
+    // EXPLORER_TRIAL_RATE: every IP's renders count toward one cap a minute; past it a fresh IP is sent to /access too
+    n.clear();
+    (cfg.explorer as { trialRate: number }).trialRate = 2;
+    for (const ip of ["10.0.0.1", "10.0.0.2"]) assert.notEqual((await get(tx(4), { ...fill, "x-real-ip": ip })).status, 303);
+    assert.equal((await get(tx(4), { ...fill, "x-real-ip": "10.0.0.3" })).headers.get("location"), "/access");
+    assert.equal(n.get("rh:trial:10.0.0.3"), undefined); // turned away by the cap: its own allowance is untouched
+    (cfg.explorer as { trialRate: number }).trialRate = 0;
     n.clear();
     assert.equal((await get(`/early/0x${"ab".repeat(20)}`)).headers.get("location"), "/access");
     (cfg.explorer as { trial: number }).trial = 0;

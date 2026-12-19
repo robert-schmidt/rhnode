@@ -57,7 +57,7 @@ export function page(title: string, body: Html, opts: { q?: string; refresh?: nu
 <main>${body}</main>
 <footer>Robinhood Chain (4663), read from our own node${site.l1 ? " (which follows Ethereum through our own L1 node)" : ""} and ClickHouse index. An independent explorer, not affiliated with Robinhood.
 ${cfg.explorer.credit ? html`<a href="${cfg.explorer.credit.url}" rel="noopener">${cfg.explorer.credit.text}</a> · ` : ""}Open source:
-<a href="${REPO}" rel="noopener">${REPO.replace("https://", "")}</a> · <a href="/about">about</a> · <a href="/access">access</a> · <a href="/health">status</a><!--rhx--></footer>
+<a href="${REPO}" rel="noopener">${REPO.replace("https://", "")}</a> · <a href="${REPO}/blob/main/docs/ARCHITECTURE.md" rel="noopener">docs</a> · <a href="/about">about</a> · <a href="/access">access</a> · <a href="/health">status</a><!--rhx--></footer>
 </body></html>`.s;
 }
 

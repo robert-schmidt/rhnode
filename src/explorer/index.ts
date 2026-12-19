@@ -107,6 +107,12 @@ async function trial(ip: string, take: boolean): Promise<boolean> {
     if (!r) return false;
     const k = `rh:trial:${ip}`;
     if (!take) return Number((await r.get(k)) ?? 0) < cfg.explorer.trial;
+    // all visitors together: a walker on a fresh IP a page (2026-12-19, ~1,200 IPs a minute) would get `trial` renders from each
+    if (cfg.explorer.trialRate) {
+      const m = `rh:trialrate:${Math.floor(Date.now() / 60_000)}`, all = await r.incr(m);
+      if (all === 1) await r.expire(m, 120);
+      if (all > cfg.explorer.trialRate) return false;
+    }
     const used = await r.incr(k);
     if (used === 1) await r.expire(k, TRIAL_S);
     return used <= cfg.explorer.trial;

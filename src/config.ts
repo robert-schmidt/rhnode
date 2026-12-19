@@ -112,6 +112,8 @@ export const cfg = {
     open: new Set((env.EXPLORER_OPEN ?? "").split(",").map((x) => x.trim()).filter(Boolean)),
     /** EXPLORER_TRIAL: gated pages each IP may view without a token (src/explorer/index.ts trial()); 0 = none. */
     trial: Math.max(0, Number(env.EXPLORER_TRIAL ?? 0) || 0),
+    /** EXPLORER_TRIAL_RATE: trial renders a minute for all visitors together (a walker on fresh IPs gets `trial` pages each); 0 = no cap. */
+    trialRate: Math.max(0, Number(env.EXPLORER_TRIAL_RATE ?? 120) || 0),
     /** Guest passes (src/explorer/gate.ts): names of API_KEYS whose holder may send its own visitors in without a token. */
     passes: new Set((env.EXPLORER_PASSES ?? "").split(",").map((x) => x.trim()).filter(Boolean)),
     /** GitHub logins whose tokens no longer work. */
