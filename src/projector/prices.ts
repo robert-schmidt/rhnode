@@ -5,8 +5,8 @@
 // hops: the side with its own price against WETH/ETH/USDG in the range is the quote (both: the one with more such volume),
 // at the median of its ≥ $100 swaps in verified quote pools in the range, else its last such price in the BRIDGE_BLOCKS
 // before (a day: a thinly traded stock token is still priced through its own pool, the app's rule since 2026-11-02;
-// verified pools and ≥ $100 swaps keep decoys out). A swap left without a price still gives the projector its token
-// legs (unpricedLegs), so the trade exists with an unknown worth.
+// verified pools and ≥ $100 swaps keep decoys out, and so does mainPools: a side pool never sets it). A swap left
+// without a price still gives the projector its token legs (unpricedLegs), so the trade exists with an unknown worth.
 import { insert, inSpan, rows, span } from "../ch.ts";
 import { NATIVE_ETH, USDG, WETH, flapCurveToken } from "../chain/constants.ts";
 
@@ -145,7 +145,7 @@ async function priceRange(from: number, to: number, o: Only | undefined, fixedEt
   if (fixedEthUsd != null) ethUsd = fixedEthUsd; // ponytail: the backfill sets the module's ETH/USD; the live projector's next range resets it
   else if (ethPrices.length) ethUsd = ethPrices[Math.floor(ethPrices.length / 2)];
 
-  const bridges = await bridgesOf(from, swaps, decimals);
+  const bridges = await bridgesOf(from, to, swaps, decimals);
   const out = [];
   for (const s of swaps) {
     const p = priceSwap(s, decimals.get(sides(s.token0, s.token1, bridges)?.token ?? ""), ethUsd, bridges);
@@ -161,42 +161,76 @@ async function priceRange(from: number, to: number, o: Only | undefined, fixedEt
   return out.length;
 }
 
-/** The last USD price (≥ $100 swap, verified quote pool) and the volume since start of every token the projector has
- *  priced, so a bridge's day lookback reads ev_prices once per token per process, not every tick. usd 0: none in that day.
- *  ponytail: never pruned (one entry per token ever priced, ~100K a month); prune by block if the process grows. */
-const lastUsd = new Map<string, { usd: number; block: number; vol: number }>();
+/** A bridge token's quote pool: its ≥ $100 swaps (decayed over BRIDGE_BLOCKS), the last one's USD price and block. */
+export type BridgePool = { n: number; usd: number; block: number };
+const weight = (p: BridgePool, at: number) => p.n * Math.exp((p.block - at) / BRIDGE_BLOCKS);
+
+/** PURE. The pools that may price a bridge token at block `at`: traded within BRIDGE_BLOCKS, with at least a tenth of the
+ *  busiest one's swaps. One $100 swap in a 5%-fee side pool set SBUX at $262 for 3 minutes against $107 in its real pool
+ *  (2026-12-12), and every token quoted in it with it. Replayed over 14 days (1.71M bridged prices, each against the
+ *  swaps after it): no SBUX error left of 203; only the busiest pool, or a median of the last swaps, did worse on moving
+ *  tokens (a stale price). */
+export function mainPools<K>(pools: Map<K, BridgePool>, at: number): Map<K, BridgePool> {
+  const live = [...pools].filter(([, p]) => p.block > at - BRIDGE_BLOCKS), top = Math.max(...live.map(([, p]) => weight(p, at)));
+  return new Map(live.filter(([, p]) => weight(p, at) >= top / 10));
+}
+
+/** The quote pools (≥ $100 swaps, verified) and the volume since start of every token that had to be a bridge, so a
+ *  bridge's day lookback reads ev_prices once per token per process, not every tick.
+ *  ponytail: never pruned (332 tokens in 14 days); prune by block if the process grows. */
+const known = new Map<string, { vol: number; pools: Map<string, BridgePool> }>();
 
 /** The bridges for a range's token/token pools: either side priced against a quote asset in the range (verified pools,
- *  swaps ≥ $100, median), else its last such price in the BRIDGE_BLOCKS before it. */
-async function bridgesOf(from: number, swaps: (Swap & { block: string; verified: number })[], decimals: Map<string, number>): Promise<Map<string, Bridge>> {
-  const here = new Map<string, number[]>();
+ *  swaps ≥ $100, median), else its last such price in the BRIDGE_BLOCKS before it; from its main pools only. */
+async function bridgesOf(from: number, to: number, swaps: (Swap & { block: string; verified: number })[], decimals: Map<string, number>): Promise<Map<string, Bridge>> {
+  const here = new Map<string, { pool: string; block: number; priceUsd: number; usd: number }[]>();
   for (const s of swaps) {
     if (!s.verified) continue;
     const p = priceSwap(s, decimals.get(sides(s.token0, s.token1)?.token ?? ""), ethUsd);
     if (!p || p.usd < 100) continue;
-    (here.get(p.token) ?? here.set(p.token, []).get(p.token)!).push(p.priceUsd);
-    const l = lastUsd.get(p.token);
-    lastUsd.set(p.token, { usd: p.priceUsd, block: Number(s.block), vol: (l?.vol ?? 0) + p.usd });
+    (here.get(p.token) ?? here.set(p.token, []).get(p.token)!).push({ pool: s.pool, block: Number(s.block), priceUsd: p.priceUsd, usd: p.usd });
   }
   const need = [...new Set(swaps.filter((s) => !(s.token0 in QUOTE_DECIMALS) && !(s.token1 in QUOTE_DECIMALS)).flatMap((s) => [s.token0, s.token1]))]
     .filter((t) => (decimals.get(t) ?? -1) >= 0);
-  const cold = need.filter((t) => !here.has(t) && !lastUsd.has(t));
+  const cold = need.filter((t) => !known.has(t));
   for (let i = 0; i < cold.length; i += 300) { // query parameters travel in the URL
-    const got = new Map((await rows<{ token: string; pu: number; vu: number; b: string }>(
-      `SELECT token, argMax(price_usd, (block, log_index)) AS pu, sum(usd) AS vu, max(block) AS b FROM ev_prices
+    const ts = cold.slice(i, i + 300), got = await rows<{ token: string; pool: string; pu: number; vu: number; n: string; b: string }>(
+      `SELECT token, pool, argMax(price_usd, (block, log_index)) AS pu, sum(usd) AS vu, count() AS n, max(block) AS b FROM ev_prices
        WHERE token IN {t:Array(String)} AND quote IN ({w:String}, {n:String}, {u:String}) AND verified = 1 AND usd >= 100 AND sign = 1
-         AND block > {lo:UInt64} AND block <= {from:UInt64} GROUP BY token`,
-      { t: cold.slice(i, i + 300), w: WETH, n: NATIVE_ETH, u: USDG, lo: Math.max(0, from - BRIDGE_BLOCKS), from })).map((r) => [r.token, r]));
-    for (const t of cold.slice(i, i + 300)) {
-      const r = got.get(t);
-      lastUsd.set(t, r ? { usd: Number(r.pu), block: Number(r.b), vol: Number(r.vu) } : { usd: 0, block: from, vol: 0 });
+         AND block > {lo:UInt64} AND block <= {from:UInt64} GROUP BY token, pool`,
+      { t: ts, w: WETH, n: NATIVE_ETH, u: USDG, lo: Math.max(0, from - BRIDGE_BLOCKS), from });
+    for (const t of ts) known.set(t, { vol: 0, pools: new Map() });
+    for (const r of got) { const k = known.get(r.token)!; k.vol += Number(r.vu); k.pools.set(r.pool, { n: Number(r.n), usd: Number(r.pu), block: Number(r.b) }); }
+  }
+  for (const [t, ps] of here) {
+    const k = known.get(t);
+    if (k) for (const p of ps) {
+      const l = k.pools.get(p.pool);
+      k.vol += p.usd;
+      k.pools.set(p.pool, { n: (l ? weight(l, p.block) : 0) + 1, usd: p.priceUsd, block: p.block });
     }
   }
   const out = new Map<string, Bridge>();
   for (const t of need) {
-    const ps = here.get(t)?.sort((a, b) => a - b), l = lastUsd.get(t);
-    const usd = ps ? ps[Math.floor(ps.length / 2)] : l && l.block > from - BRIDGE_BLOCKS ? l.usd : 0;
-    if (usd) out.set(t, { dec: decimals.get(t)!, usd, vol: l?.vol ?? 0 });
+    const k = known.get(t)!, main = mainPools(k.pools, to);
+    if (!main.size) continue;
+    const ps = (here.get(t) ?? []).filter((p) => main.has(p.pool)).map((p) => p.priceUsd).sort((a, b) => a - b);
+    const usd = ps.length ? ps[Math.floor(ps.length / 2)] : [...main.values()].reduce((a, p) => (p.block > a.block ? p : a)).usd;
+    if (usd) out.set(t, { dec: decimals.get(t)!, usd, vol: k.vol });
   }
   return out;
+}
+
+/** The same rule for the API's reads at the tip (cards.ts, the live stream): tokens' last USD price in a day from their
+ *  main pools, their ≥ $100 volume in it, and the part of it in the last hour. */
+export async function bridgesNow(tokens: string[]): Promise<Map<string, { usd: number; vol: number; hour: number }>> {
+  if (!tokens.length) return new Map();
+  const got = await rows<{ token: string; pu: number; vu: number; hu: number }>(
+    `SELECT token, argMax(px, at) AS pu, sum(v) AS vu, sum(h) AS hu FROM (
+       SELECT token, pool, argMax(price_usd, (block, log_index)) AS px, max((block, log_index)) AS at, sum(usd) AS v, sumIf(usd, time >= now() - INTERVAL 1 HOUR) AS h,
+         count() AS n, max(n) OVER (PARTITION BY token) AS top
+       FROM ev_prices WHERE token IN {t:Array(String)} AND quote IN ({w:String}, {n:String}, {u:String})
+         AND verified = 1 AND usd >= 100 AND sign = 1 AND time >= now() - INTERVAL 1 DAY GROUP BY token, pool)
+     WHERE n * 10 >= top GROUP BY token`, { t: tokens, w: WETH, n: NATIVE_ETH, u: USDG });
+  return new Map(got.map((r) => [r.token, { usd: Number(r.pu), vol: Number(r.vu), hour: Number(r.hu) }]));
 }

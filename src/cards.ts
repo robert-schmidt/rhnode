@@ -27,7 +27,7 @@ import { parseAbi } from "viem";
 import { rows } from "./ch.ts";
 import { PROTOCOL } from "./chain/protocol.ts";
 import { FLAP_PORTAL, HOODFUN_LAUNCHPAD, MULTICALL3, NATIVE_ETH, PONS_V2_MEME_HOOK, USDG, V4_STATE_VIEW, WETH, flapCurveId, flapCurveToken } from "./chain/constants.ts";
-import { QUOTE_DECIMALS, sides } from "./projector/prices.ts";
+import { bridgesNow, QUOTE_DECIMALS, sides } from "./projector/prices.ts";
 import { multicall, type Call } from "./projector/pools.ts";
 import type { Client } from "./chain/upstream.ts";
 
@@ -170,18 +170,15 @@ type Tip = { pool: string; venue: string; token0: string; token1: string; spacin
 type Raw = (readonly bigint[] & bigint) | undefined;
 type State = { w: (k: number) => Raw; band?: [number, number] };
 
-/** Bridge prices: a token's last USD price in the hour from ≥ $100 swaps in verified quote pools, with ≥ $1,000 of them
- *  (the projector's bridge rule), and its decimals; a pool against a non-quote token (a launch paired with a tokenised
- *  stock) is priced through it */
+/** Bridge prices: a token's last USD price from its main quote pools, with ≥ $1,000 of ≥ $100 swaps in them in the hour
+ *  (the projector's bridge rule, prices.ts mainPools), and its decimals; a pool against a non-quote token (a launch paired
+ *  with a tokenised stock) is priced through it */
 async function bridgeUsd(via: string[]): Promise<Map<string, { usd: number; dec: number }>> {
-  const [bp, bd] = via.length ? await Promise.all([
-    rows<{ token: string; pu: number }>(
-      `SELECT token, argMax(price_usd, (block, log_index)) AS pu FROM ev_prices WHERE token IN {b:Array(String)} AND quote IN ({w:String}, {n:String}, {u:String})
-       AND verified = 1 AND usd >= 100 AND sign = 1 AND time >= now() - INTERVAL 1 HOUR GROUP BY token HAVING sum(usd) >= 1000`, { b: via, w: WETH, n: NATIVE_ETH, u: USDG }),
+  const [bp, bd] = via.length ? await Promise.all([bridgesNow(via),
     rows<{ token: string; decimals: number }>("SELECT token, decimals FROM serve_tokens FINAL WHERE token IN {b:Array(String)}", { b: via }),
-  ]) : [[], []];
+  ]) : [new Map<string, { usd: number; hour: number }>(), []];
   const bdec = new Map(bd.map((r) => [r.token, r.decimals]));
-  return new Map(bp.filter((r) => (bdec.get(r.token) ?? -1) >= 0).map((r) => [r.token, { usd: Number(r.pu), dec: bdec.get(r.token)! }]));
+  return new Map([...bp].filter(([t, p]) => p.hour >= 1000 && (bdec.get(t) ?? -1) >= 0).map(([t, p]) => [t, { usd: p.usd, dec: bdec.get(t)! }]));
 }
 
 /** Pools' state at the tip by pool: one multicall (a curve's balance of `quote`), then for v3/v4 the amounts their

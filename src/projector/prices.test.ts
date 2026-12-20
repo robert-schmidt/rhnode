@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { priceSwap, sides } from "./prices.ts";
+import { mainPools, priceSwap, sides } from "./prices.ts";
 import { NATIVE_ETH, USDG, WETH } from "../chain/constants.ts";
 const POOL = "0x" + "11".repeat(20);
 const FLAP_ID = "0x" + "0".repeat(24) + "22".repeat(20); // a Flap curve id (constants.ts flapCurveId)
@@ -105,4 +105,12 @@ test("Bags curve: its price word is the raw ratio, read with the quote's own dec
   // the same word against a 6-decimal quote: 1e12 times the price a Flap id would give
   const u = priceSwap({ venue: "curve", pool: POOL, a0: "-1000000000000000000000", a1: "1262", sqrt: sq(1262178458), token0: TOKEN, token1: USDG }, 18, 2000)!;
   assert.ok(Math.abs(u.price / 1.262178458e3 - 1) < 1e-9, String(u.price));
+});
+
+test("mainPools: a side pool never prices a bridge; a new busy pool does at once; a pool quiet for a day is out", () => {
+  const at = 10_000_000, pick = (o: object) => [...mainPools(new Map(Object.entries(o)), at).keys()];
+  assert.deepEqual(pick({ real: { n: 40, usd: 107, block: at - 20_000 }, side: { n: 1, usd: 262, block: at } }), ["real"]); // SBUX, 2026-12-12
+  assert.deepEqual(pick({ curve: { n: 40, usd: 1, block: at - 400_000 }, graduated: { n: 5, usd: 3, block: at } }), ["curve", "graduated"]);
+  assert.deepEqual(pick({ old: { n: 900, usd: 1, block: at - 900_000 }, now: { n: 1, usd: 3, block: at } }), ["now"]);
+  assert.deepEqual(pick({}), []);
 });
