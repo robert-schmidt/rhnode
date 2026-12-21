@@ -135,6 +135,9 @@ services:
       # The log index costs ~0.5 core while catching up (pprof 2026-10-30). The default covers ~11 days, which ClickHouse
       # already holds. --execution.rpc.log-no-history turns it off; --execution.rpc.log-history=0 indexes the whole chain.
       - ${NITRO_LOG_INDEX:---execution.rpc.log-history=9400000}
+      # Tx hashes are indexed for the last N blocks (Nitro's default 126,230,400 ≈ 150 days at ~104 ms): from 2026-11-30 on,
+      # eth_getTransactionReceipt/ByHash answered null for the chain's first days. 0 = the whole chain (built in the background).
+      - --execution.tx-indexer.tx-lookup-limit=${NITRO_TX_LOOKUP:-0}
       - --execution.caching.trie-dirty-cache=256
       # The block prefetcher (default on) runs the next block speculatively. Off on the 18 W node box: same 94–95 Mgas/s
       # with 180% instead of 289% CPU (A/B/A, 30 min phases, 2026-10-30).
