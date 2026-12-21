@@ -309,7 +309,9 @@ async function nodeTx(rpc: Rpc, n: number, i: number): Promise<WTx> {
     call<RpcTx>(rpc, "eth_getTransactionByBlockNumberAndIndex", ["0x" + n.toString(16), "0x" + i.toString(16)]),
     call<{ timestamp: string }>(rpc, "eth_getBlockByNumber", ["0x" + n.toString(16), false]),
   ]);
-  const r = await call<{ status: string; contractAddress: string | null }>(rpc, "eth_getTransactionReceipt", [t.hash]);
+  // Nitro indexes tx hashes for its last 126,230,400 blocks only (tx-lookup-limit): older receipts come by block number.
+  type R = { status: string; contractAddress: string | null };
+  const r = (await call<R | null>(rpc, "eth_getTransactionReceipt", [t.hash])) ?? (await call<R[]>(rpc, "eth_getBlockReceipts", ["0x" + n.toString(16)]))[i];
   return { hash: t.hash, block: String(n), tx_index: i, from: t.from.toLowerCase(), to: (t.to ?? "").toLowerCase(), v: BigInt(t.value).toString(),
     selector: t.input.length >= 10 ? t.input.slice(0, 10).toLowerCase() : "", status: num(r.status), created: (r.contractAddress ?? "").toLowerCase(), ts: num(blk.timestamp) };
 }
