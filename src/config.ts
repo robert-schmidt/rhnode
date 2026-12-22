@@ -91,6 +91,8 @@ export const cfg = {
     favicon: env.EXPLORER_FAVICON ?? "",
     /** Optional footer credit, "text|https://url" (e.g. who the deployment is run for); none when unset. */
     credit: link(env.EXPLORER_CREDIT),
+    /** Optional second footer link, "text|https://url" (e.g. the deployment's account on X); none when unset. */
+    social: link(env.EXPLORER_SOCIAL),
     /** Optional, with passes: the site whose signed-in users come in by a pass, "name|https://url", named on /access as
      *  the second free way in; none when unset. */
     passSite: link(env.EXPLORER_PASS_SITE),

@@ -56,7 +56,7 @@ export function page(title: string, body: Html, opts: { q?: string; refresh?: nu
 <form action="/search" method="get" role="search"><input name="q" value="${opts.q ?? ""}" maxlength="100" placeholder="Block, tx hash, address or token" aria-label="Search" autocomplete="off" enterkeyhint="search"><button>Search</button></form></div></header>
 <main>${body}</main>
 <footer>Robinhood Chain (4663), read from our own node${site.l1 ? " (which follows Ethereum through our own L1 node)" : ""} and ClickHouse index. An independent explorer, not affiliated with Robinhood.
-${cfg.explorer.credit ? html`<a href="${cfg.explorer.credit.url}" rel="noopener">${cfg.explorer.credit.text}</a> · ` : ""}Open source:
+${cfg.explorer.credit ? html`<a href="${cfg.explorer.credit.url}" rel="noopener">${cfg.explorer.credit.text}</a> · ` : ""}${cfg.explorer.social ? html`<a href="${cfg.explorer.social.url}" rel="noopener">${cfg.explorer.social.text}</a> · ` : ""}Open source:
 <a href="${REPO}" rel="noopener">${REPO.replace("https://", "")}</a> · <a href="${REPO}/blob/main/docs/ARCHITECTURE.md" rel="noopener">docs</a> · <a href="/about">about</a> · <a href="/access">access</a> · <a href="/health">status</a><!--rhx--></footer>
 </body></html>`.s;
 }
