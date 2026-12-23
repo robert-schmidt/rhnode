@@ -12,6 +12,9 @@ updates:
     directory: /
     schedule: { interval: weekly }
     cooldown: { default-days: 5 }
+    ignore: # stay on the line we run (their tags float, so ops/deploy.sh --infra after a pull takes the patches)
+      - { dependency-name: clickhouse/clickhouse-server, update-types: ["version-update:semver-major", "version-update:semver-minor"] }
+      - { dependency-name: redis, update-types: ["version-update:semver-major", "version-update:semver-minor"] }
   - package-ecosystem: docker
     directory: /
     schedule: { interval: weekly }
