@@ -7,7 +7,7 @@ name: rhnode
 
 services:
   clickhouse:
-    image: clickhouse/clickhouse-server:26.3
+    image: clickhouse/clickhouse-server:26.9
     restart: unless-stopped
     cpu_shares: 2048
     # A hard cap (0 = none). On the node box (8 threads, 20 W) uncapped ClickHouse took ~5.5 cores during a chain burst and
