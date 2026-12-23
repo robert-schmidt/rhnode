@@ -167,7 +167,7 @@ services:
   # compose network only, and peering is outbound.
   l1geth:
     profiles: ["l1"]
-    image: ethereum/client-go:v1.17.10
+    image: ethereum/client-go:v1.17.11
     restart: unless-stopped
     cpu_shares: 256 # tier 3: Nitro, ClickHouse and the indexers win
     cpus: ${L1_GETH_CPUS:-0} # 0 = no cap. Shares only decide who waits; a cap is what keeps the first sync from heating the box
