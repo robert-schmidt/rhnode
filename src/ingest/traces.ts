@@ -3,7 +3,9 @@
 // This follows ingest's `tip` cursor one aligned batch at a time and traces each stored block by its hash, so a trace
 // always belongs to the branch we stored. callTracer's tree is flattened into raw_traces (migration 019) and published
 // for the stream. 22 ms a block on our node, ~65 frames a block (2026-10-31). If it falls more than MAX_BEHIND blocks
-// back it skips ahead and records the gap (ctl_trace_gaps) instead of stalling on blocks it can no longer trace.
+// back it skips ahead and records the gap (ctl_trace_gaps) instead of stalling on blocks it can no longer trace. "Back"
+// counts from our node's own head, not from ingest's tip: after a crash Nitro replays from its last saved state while
+// ingest already follows the public endpoints. Counted from the tip, the tracer skipped blocks Nitro had yet to execute.
 // A reorg rollback deletes the rows and rewinds the `trace` cursor (reorg.ts).
 import { ch, insert, rows } from "../ch.ts";
 import { cfg } from "../config.ts";
@@ -42,6 +44,17 @@ async function trace(node: string, hashes: string[]): Promise<{ txHash: string; 
   }));
 }
 
+/** PURE: the last batch end that is both stored (`tip` is a batch end) and executed by our node (`head`). */
+export const reach = (tip: number, head: number, b = B) => Math.min(tip, head - ((head + 1) % b));
+
+async function nodeHead(node: string): Promise<number> {
+  const r = await fetch(node, { method: "POST", headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(10_000),
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_blockNumber", params: [] }) });
+  const j = (await r.json()) as { result?: string; error?: { message: string } };
+  if (!j.result) throw new Error(`eth_blockNumber: ${j.error?.message ?? `HTTP ${r.status}`}`);
+  return Number(j.result);
+}
+
 const cursor = async (name: string) =>
   (await rows<{ block: string }>("SELECT block FROM ctl_cursors FINAL WHERE name = {name:String}", { name }))[0]?.block;
 const cursors = async () => Object.fromEntries((await rows<{ name: string; block: string }>(
@@ -61,10 +74,11 @@ export async function traceLoop(node: string, publish?: (msg: string) => Promise
     try {
       const c = await cursors();
       if (c.trace !== undefined && c.trace < cur) cur = c.trace; // a rollback rewound it
-      const tip = c.tip ?? 0;
+      if ((c.tip ?? 0) <= cur) { await sleep(200); continue; }
+      const tip = reach(c.tip, await nodeHead(node));
       if (tip <= cur) { await sleep(200); continue; }
       if (tip - cur > MAX_BEHIND) {
-        const skip = tip - B; // the tip cursor is a batch end, so this is the end of the batch before it
+        const skip = tip - B; // tip is a batch end, so this is the end of the batch before it
         await ch.insert({ table: "ctl_trace_gaps", values: [{ from_block: cur + 1, to_block: skip }], format: "JSONEachRow" });
         console.warn(`[traces] ${tip - cur} blocks behind: gap ${cur + 1}..${skip} not traced`);
         await setCursor(skip, "");

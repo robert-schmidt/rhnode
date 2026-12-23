@@ -1,0 +1,20 @@
+# Weekly pull requests for libraries, the pinned node images (Nitro, Geth, Lighthouse) and CI actions; CI runs on each.
+# The cooldown keeps a version out for its first days, when a hijacked release is usually caught.
+# Security fixes come at once, without it. Nothing merges or deploys by itself.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule: { interval: weekly }
+    cooldown: { default-days: 5 }
+    groups: { libraries: { patterns: ["*"] } }
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule: { interval: weekly }
+    cooldown: { default-days: 5 }
+  - package-ecosystem: docker
+    directory: /
+    schedule: { interval: weekly }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }

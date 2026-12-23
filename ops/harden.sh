@@ -1,6 +1,7 @@
 #!/bin/sh
 # Node box hardening (Ubuntu): SSH keys only for one user, root locked, ufw letting in only SSH from the LAN, fail2ban,
-# kernel network sysctls, and the rhnode port firewall at boot. Idempotent. Run as root from the repo:
+# kernel network sysctls, a reboot instead of a hang after a kernel panic, automatic updates, and the rhnode port
+# firewall at boot. Idempotent. Run as root from the repo:
 #   LAN=192.168.0.0/16 SSH_USER=<you> sh ops/harden.sh   (SSH_USER defaults to the repo's owner)
 # Optional: POWER_W=<watts> (CPU package cap), SWAP_GB=<size> (swap file, swappiness 10).
 set -eux
@@ -64,7 +65,34 @@ net.ipv4.tcp_syncookies = 1
 kernel.kptr_restrict = 2
 kernel.dmesg_restrict = 1
 EOF
+# Reboot 10 s after a kernel panic. The default (0) hangs until someone presses reset: 7 hours on 2026-12-22.
+printf 'kernel.panic = 10\nkernel.panic_on_oops = 1\n' > /etc/sysctl.d/92-rhnode-panic.conf
 sysctl -q --system
+
+# Hardware watchdog: a box that hangs without a panic is reset after 2 minutes. Ubuntu deny-lists the driver, so a unit
+# loads it by name (no TCO timer on the board: the unit fails and nothing else changes); systemd opens and feeds it.
+mkdir -p /etc/systemd/system.conf.d
+printf '[Manager]\nRuntimeWatchdogSec=2min\n' > /etc/systemd/system.conf.d/10-rhnode-watchdog.conf
+cat > /etc/systemd/system/rhnode-watchdog.service <<'EOF'
+[Unit]
+Description=Load the hardware watchdog driver (Ubuntu deny-lists it); systemd feeds it (RuntimeWatchdogSec)
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/sbin/modprobe iTCO_wdt
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable --now rhnode-watchdog.service || echo "no hardware watchdog on this board"
+
+# Updates: unattended-upgrades installs Ubuntu's security fixes daily; this adds its regular updates. Docker's repo stays
+# out (an engine upgrade restarts every container, Nitro included), and a new kernel waits for a planned reboot.
+DEBIAN_FRONTEND=noninteractive apt-get install -y -q unattended-upgrades
+printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' > /etc/apt/apt.conf.d/20auto-upgrades
+cat > /etc/apt/apt.conf.d/52rhnode-updates <<'EOF'
+Unattended-Upgrade::Allowed-Origins { "${distro_id}:${distro_codename}-updates"; };
+EOF
 
 # The rhnode port firewall, now and at every boot.
 install -m 644 ops/rhnode-firewall.service /etc/systemd/system/

@@ -4,10 +4,15 @@
      min_parts_to_merge_at_once = 10 alone didn't hold: on a scratch table (one 40K-row part, then 20 inserts of 6 rows)
      it still made 12 two-part merges, each with the big part, and in production merges still wrote ~155 GiB/h at
      2.0-2.6 parts per merge. With merge_selector_base = 20, the same probe made one merge of 17 small parts and left
-     the big part alone (2026-10-30, ClickHouse 26.3). A larger base keeps more parts per partition (~20 per size tier). -->
+     the big part alone (2026-10-30, ClickHouse 26.3). A larger base keeps more parts per partition (~20 per size tier).
+     max_suspicious_broken_parts: a crash leaves the last seconds' parts empty (0 bytes, never flushed), and over 100 of
+     them in one table ClickHouse refuses to start until someone steps in: ctl_cursors had 129 after the 2026-12-22 kernel
+     panic. They are set aside (detached/), not deleted, and max_suspicious_broken_parts_bytes (1 GB) still stops a start
+     on a disk that really lost data. -->
 <clickhouse>
     <merge_tree>
         <min_parts_to_merge_at_once>10</min_parts_to_merge_at_once>
         <merge_selector_base>20</merge_selector_base>
+        <max_suspicious_broken_parts>2000</max_suspicious_broken_parts>
     </merge_tree>
 </clickhouse>
