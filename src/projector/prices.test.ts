@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mainPools, priceSwap, sides } from "./prices.ts";
-import { NATIVE_ETH, USDG, WETH } from "../chain/constants.ts";
+import { mainPools, priceSwap, sides, unpaid } from "./prices.ts";
+import { FLAP_CURVE_BEACON, NATIVE_ETH, USDG, WETH } from "../chain/constants.ts";
 const POOL = "0x" + "11".repeat(20);
 const FLAP_ID = "0x" + "0".repeat(24) + "22".repeat(20); // a Flap curve id (constants.ts flapCurveId)
 
@@ -113,4 +113,22 @@ test("mainPools: a side pool never prices a bridge; a new busy pool does at once
   assert.deepEqual(pick({ curve: { n: 40, usd: 1, block: at - 400_000 }, graduated: { n: 5, usd: 3, block: at } }), ["curve", "graduated"]);
   assert.deepEqual(pick({ old: { n: 900, usd: 1, block: at - 900_000 }, now: { n: 1, usd: 3, block: at } }), ["now"]);
   assert.deepEqual(pick({}), []);
+});
+
+test("unpaid: a pool that only emits Swap logs is out, whoever vouches for it; a real fork and a verified Flap curve stay", () => {
+  const OTHER = "0x" + "33".repeat(20);
+  const sw = (pool: string, o: object = {}) => ({ venue: "v2" as const, pool, a0: "-5000", a1: "1000", sqrt: "0", token0: TOKEN, token1: WETH, tx_hash: "0xt", verified: 0, factory: "0xf", ...o });
+  const tr = (token: string, f: string, t: string, amt: string) => ({ tx_hash: "0xt", token, f, t, amt });
+  const fake = sw("0xfake"), vouched = sw("0xvouched", { verified: 1 }), dust = sw("0xdust"), fork = sw("0xfork"), netted = sw("0xnet");
+  const flap = sw("0xflap", { factory: FLAP_CURVE_BEACON, verified: 1 }), copy = sw("0xcopy", { factory: FLAP_CURVE_BEACON }), v4 = sw("0xv4", { venue: "v4" });
+  const pair = sw("0xpair", { token1: OTHER }), half = sw("0xhalf", { token1: OTHER });
+  const out = unpaid([fake, vouched, dust, fork, netted, flap, copy, v4, pair, half], [
+    tr(TOKEN, "0xvouched", "0xw", "5000"), // the token moved, its price didn't: still nothing paid
+    tr(WETH, "0xw", "0xdust", "1"), tr(WETH, "0xw", "0xfork", "1000"), tr(WETH, "0xw", "0xnet", "600"),
+    tr(TOKEN, "0xpair", "0xw", "5000"), tr(OTHER, "0xw", "0xpair", "1000"), tr(TOKEN, "0xhalf", "0xw", "5000"),
+    { ...tr(WETH, "0xw", "0xfake", "1000"), tx_hash: "0xother" }, // another tx's payment doesn't count
+  ]);
+  assert.deepEqual([...out], [fake, vouched, dust, copy, half]);
+  // two swaps in one tx claim twice what moved once
+  assert.equal(unpaid([sw("0xa"), sw("0xa"), sw("0xa")], [tr(WETH, "0xw", "0xa", "1000")]).size, 3);
 });

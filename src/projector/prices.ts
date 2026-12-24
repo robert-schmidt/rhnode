@@ -8,7 +8,7 @@
 // verified pools and ≥ $100 swaps keep decoys out, and so does mainPools: a side pool never sets it). A swap left
 // without a price still gives the projector its token legs (unpricedLegs), so the trade exists with an unknown worth.
 import { insert, inSpan, rows, span } from "../ch.ts";
-import { NATIVE_ETH, USDG, WETH, flapCurveToken } from "../chain/constants.ts";
+import { FLAP_CURVE_BEACON, NATIVE_ETH, USDG, WETH, flapCurveToken } from "../chain/constants.ts";
 
 // A swap that drains a v3/v4 range leaves the pool at its tick limit (±887,272; BOOMER/USDG 2026-11-01: 3.4e50 USD, and a
 // bridge took it: two token/token pools got trades worth up to 4e57). Past ±800,000 (a raw price beyond 1e34 either way)
@@ -81,6 +81,27 @@ export function priceSwap(s: Swap, tokenDecimals: number | undefined, ethUsd: nu
   return { ...side, tokenDelta, quoteDelta, price, quoteAmount, priceUsd: price * toUsd, usd: quoteAmount * toUsd };
 }
 
+type Tx = { tx_hash: string };
+/** PURE. The swaps whose money never moved: in their tx, the Transfers of a quote asset (a token/token pool: of either
+ *  token) into and out of the pool cover less than half of what its swaps claim. A contract that only emitted Swap logs,
+ *  naming WETH and SENTRY as its tokens, gave SENTRY $678,624 of 24 h volume in 149 swaps (2026-12-24). Its factory() was
+ *  a wallet, but a fake factory would vouch for such a pool, so pools.verified can't tell; and real forks are unverified
+ *  too ($634K a day). Half, not all: a tx can net part of it. Over 2 h, ~41K v2/v3 txs: only that pool was short, and Flap
+ *  curves, which take native ETH: exempt when verified (by their token's launch tx, pools.ts flapCurves). */
+export function unpaid<S extends Swap & Tx & { verified: number; factory: string }>(swaps: S[], transfers: (Tx & { token: string; f: string; t: string; amt: string })[]): Set<S> {
+  const moved = new Map<string, number>(), claimed = new Map<string, number>();
+  const add = (m: Map<string, number>, k: string, n: number) => m.set(k, (m.get(k) ?? 0) + n);
+  for (const t of transfers) for (const p of new Set([t.f, t.t])) add(moved, `${t.tx_hash}:${p}:${t.token}`, Number(t.amt));
+  const legs = (s: S) => {
+    const all = [[s.token0, s.a0], [s.token1, s.a1]] as const, q = all.filter(([t]) => t in QUOTE_DECIMALS);
+    return (q.length ? q : all).map(([t, a]) => [`${s.tx_hash}:${s.pool}:${t}`, Math.abs(Number(a))] as const);
+  };
+  const check = swaps.filter((s) => PAID_VENUES.includes(s.venue) && !(s.factory === FLAP_CURVE_BEACON && s.verified));
+  for (const s of check) for (const [k, n] of legs(s)) add(claimed, k, n);
+  return new Set(check.filter((s) => legs(s).some(([k]) => (moved.get(k) ?? 0) < claimed.get(k)! / 2)));
+}
+const PAID_VENUES = ["v2", "v3", "omm"]; // v4 and curves: only their own manager's / launchpad's logs are decoded
+
 /** A swap's token side for the trades: usd null when it has no price. */
 export type Leg = { log_index: number; token: string; quote: string; token_delta: string; usd: number | null; quote_amount: number };
 
@@ -119,10 +140,10 @@ export async function derivePrices(from: number, to: number, only?: Only, unpric
 
 async function priceRange(from: number, to: number, o: Only | undefined, fixedEthUsd: number | null, unpriced?: (Leg & { tx_hash: string })[]): Promise<number> {
   const only = onlySql(o);
-  const swaps = await rows<Swap & { block: string; tx_index: number; log_index: number; tx_hash: string; time: string; pool: string; tx_from: string; verified: number }>(
+  const swaps = await rows<Swap & { block: string; tx_index: number; log_index: number; tx_hash: string; time: string; pool: string; tx_from: string; verified: number; factory: string }>(
     `SELECT s.block, s.tx_index, s.log_index, s.tx_hash, s.time, s.venue, s.pool, toString(s.amount0) AS a0, toString(s.amount1) AS a1,
-       toString(s.sqrt_price_x96) AS sqrt, s.tx_from, p.token0, p.token1, p.verified
-     FROM ev_swaps AS s INNER JOIN (SELECT pool, token0, token1, verified FROM pools FINAL
+       toString(s.sqrt_price_x96) AS sqrt, s.tx_from, p.token0, p.token1, p.verified, p.factory
+     FROM ev_swaps AS s INNER JOIN (SELECT pool, token0, token1, verified, factory FROM pools FINAL
        -- WHERE, not PREWHERE: a subquery set in PREWHERE is not used to pick granules by the key, so pools was read
        -- whole every round to find ~15 pools (2.74M rows, 193 ms of CPU; 92K and 43 ms this way, 2026-11-28). A list
        -- of values in PREWHERE does pick by key; the key filter still runs before FINAL's merge.
@@ -138,17 +159,24 @@ async function priceRange(from: number, to: number, o: Only | undefined, fixedEt
   )).map((r) => [r.token, r.decimals]));
   for (const [q, d] of Object.entries(QUOTE_DECIMALS)) decimals.set(q, d);
 
+  const hollow = unpaid(swaps, await rows<Tx & { token: string; f: string; t: string; amt: string }>(
+    `SELECT tx_hash, token, \`from\` AS f, \`to\` AS t, toString(amount) AS amt FROM ev_transfers
+     WHERE token IN {t:Array(String)} AND block > {from:UInt64} AND block <= {to:UInt64} AND ${inSpan()} AND sign = 1 AND standard = 'erc20'
+       AND tx_hash IN (SELECT tx_hash FROM ev_swaps WHERE block > {from:UInt64} AND block <= {to:UInt64} AND ${inSpan()} AND venue IN {v:Array(String)} ${only})`,
+    { from, to, ...await span(from, to), ...(o ? { only_pools: o.pools ?? [] } : {}), v: PAID_VENUES, t: [USDG, WETH, ...tokens] }));
+  const real = swaps.filter((s) => !hollow.has(s));
+
   // ETH/USD for this range: median of ETH/USDG swaps worth ≥ $100 in verified pools (one decoy can't move it).
-  const ethPrices = swaps.filter((s) => s.verified)
+  const ethPrices = real.filter((s) => s.verified)
     .map((s) => priceSwap(s, decimals.get(sides(s.token0, s.token1)?.token ?? ""), 1))
     .filter((p) => p && isEth(p.token) && p.quote === USDG && p.quoteAmount >= 100).map((p) => p!.price).sort((a, b) => a - b);
   if (fixedEthUsd != null) ethUsd = fixedEthUsd; // ponytail: the backfill sets the module's ETH/USD; the live projector's next range resets it
   else if (ethPrices.length) ethUsd = ethPrices[Math.floor(ethPrices.length / 2)];
 
-  const bridges = await bridgesOf(from, to, swaps, decimals);
+  const bridges = await bridgesOf(from, to, real, decimals);
   const out = [];
   for (const s of swaps) {
-    const p = priceSwap(s, decimals.get(sides(s.token0, s.token1, bridges)?.token ?? ""), ethUsd, bridges);
+    const p = hollow.has(s) ? null : priceSwap(s, decimals.get(sides(s.token0, s.token1, bridges)?.token ?? ""), ethUsd, bridges);
     if (!p) { for (const l of unpricedLegs(s)) unpriced?.push({ ...l, tx_hash: s.tx_hash }); continue; }
     out.push({
       block: s.block, tx_index: s.tx_index, log_index: s.log_index, tx_hash: s.tx_hash, time: s.time, pool: s.pool, venue: s.venue,
