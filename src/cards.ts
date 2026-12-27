@@ -104,7 +104,7 @@ async function eth(): Promise<number | null> {
 const pct = (a: bigint, of: bigint) => (of > 0n ? Number((a * 1_000_000n) / of) / 10_000 : null);
 const sum = (xs: bigint[]) => xs.reduce((a, b) => a + b, 0n);
 
-type Pool = { token: string; pool: string; venue: string; v24: number; raw24: number; v: number; verified: number; official: number; token0: string; token1: string; created_block: string; spacing: number; manager?: string };
+type Pool = { token: string; pool: string; venue: string; v24: number; raw24: number; v: number; verified: number; official: number; token0: string; token1: string; created_block: string; spacing: number; manager?: string; hooks?: string };
 type Mid = { price: number | null; liquidityUsd: number | null; quoteUsd: number | null; kind: "reserves" | "active" | "curve" | "balances"; balancesUsd: number | null };
 
 /** PURE. Price (quote per token, human units) and liquidity from a pool's state at the tip. */
@@ -165,7 +165,7 @@ const ticks = new Map<string, { at: number; tick: number; lo: number; hi: number
 const mc = (up: Up, cs: Call[]) => Promise.all(Array.from({ length: Math.ceil(cs.length / 500) }, (_, i) => cs.slice(i * 500, i * 500 + 500))
   .map((c) => multicall(up, c).catch(() => c.map(() => null)))).then((r) => r.flat());
 
-type Tip = { pool: string; venue: string; token0: string; token1: string; spacing: number; manager?: string };
+type Tip = { pool: string; venue: string; token0: string; token1: string; spacing: number; manager?: string; hooks?: string };
 // multicall answers: a tuple (getReserves, slot0, getSlot0) or a bigint (liquidity, balanceOf), undefined on failure
 type Raw = (readonly bigint[] & bigint) | undefined;
 type State = { w: (k: number) => Raw; band?: [number, number] };
@@ -248,20 +248,42 @@ const stOf = (venue: string, s: State, last: number | null) => venue === "v2" ? 
   : venue === "curve" ? { q: s.w(0) as bigint | undefined, last } : venue === "omm" ? { b0: s.w(0) as bigint | undefined, b1: s.w(1) as bigint | undefined, last }
   : { sqrt: s.w(0)?.[0], L: s.w(1) as bigint | undefined, b0: s.w(2) as bigint | undefined, b1: s.w(3) as bigint | undefined, band: s.band };
 
+/** Why a pool's own price is not a market price; null: nothing found (or its state could not be read). */
+export type NotMarket = "no_liquidity" | "never_moves" | null;
+/** PURE. Nothing to trade against at the current price: no active liquidity (v3/v4), an empty side (v2). */
+export const noLiquidity = (venue: string, s: { r0?: bigint; r1?: bigint; L?: bigint }) => (venue === "v2" ? s.r0 === 0n || s.r1 === 0n : s.L === 0n);
+/** PURE. beforeSwapReturnsDelta (bit 3): the hook may fill the whole swap itself, and then the pool's own price stands still. */
+export const canFillSwaps = (hooks: string | undefined) => !!hooks && (BigInt(hooks) & 8n) !== 0n;
+// Such pools whose price has moved once: they can't become "never_moves", so they are asked about once per process.
+const moved = new Set<string>();
+/** v4 pools whose hook can fill swaps and whose price no swap has ever moved (2+ swaps stored). All 236 v4 pools with a
+ *  frozen price had that bit, and some hold liquidity: 82 of the 110 with 5+ swaps (blocks 146.0-147.5M, 2026-12-27). */
+async function frozen(ps: { pool: string; venue: string; hooks?: string }[]): Promise<Set<string>> {
+  const ask = [...new Set(ps.filter((p) => p.venue === "v4" && canFillSwaps(p.hooks) && !moved.has(p.pool)).map((p) => p.pool))];
+  if (!ask.length) return new Set();
+  const rs = await rows<{ pool: string; same: number; n: string }>(`SELECT pool, min(sqrt_price_x96) = max(sqrt_price_x96) AS same, toString(count()) AS n
+    FROM kept_swaps WHERE pool IN {p:Array(String)} GROUP BY pool`, { p: ask });
+  if (moved.size > 10_000) moved.clear();
+  for (const r of rs) if (!r.same) moved.add(r.pool);
+  return new Set(rs.filter((r) => r.same && Number(r.n) > 1).map((r) => r.pool));
+}
+const notMarket = (p: { pool: string; venue: string }, s: State | undefined, still: Set<string>): NotMarket =>
+  (s && noLiquidity(p.venue, stOf(p.venue, s, null)) ? "no_liquidity" : still.has(p.pool) ? "never_moves" : null);
+
 /** Depth at the tip of `token`'s pools by pool, each from its side (what a seller of it meets): the other token is the
- *  quote, in USD as a quote asset or through its bridge price; null when that has no price. ponytail: a few hundred
- *  pools at most (their quotes travel in the URL), callers cap the list */
-export async function depths(up: Up, token: string, ps: Tip[]): Promise<Map<string, Mid | null>> {
+ *  quote, in USD as a quote asset or through its bridge price; only `notMarket` when that has no price. ponytail: a few
+ *  hundred pools at most (their quotes travel in the URL), callers cap the list */
+export async function depths(up: Up, token: string, ps: Tip[]): Promise<Map<string, Partial<Mid> & { notMarket: NotMarket }>> {
   const other = (p: Tip) => (p.token0 === token ? p.token1 : p.token0);
-  const [eu, B, [m], last, tip] = await Promise.all([eth(), bridgeUsd([...new Set(ps.map(other))].filter((q) => !(q in QUOTE_DECIMALS))),
+  const [eu, B, [m], last, tip, still] = await Promise.all([eth(), bridgeUsd([...new Set(ps.map(other))].filter((q) => !(q in QUOTE_DECIMALS))),
     rows<{ decimals: number }>("SELECT decimals FROM serve_tokens FINAL WHERE token = {t:String}", { t: token }),
     rows<{ pool: string; pn: number }>(`SELECT pool, argMaxMerge(close_usd) AS pn FROM agg_candles_1m WHERE token = {t:String}
       AND minute >= now() - INTERVAL 14 DAY GROUP BY pool`, { t: token }),
-    tipState(up, ps.map((p) => ({ ...p, quote: other(p) })))]);
+    tipState(up, ps.map((p) => ({ ...p, quote: other(p) }))), frozen(ps)]);
   const L = new Map(last.map((r) => [r.pool, Number(r.pn)])), dt = m && m.decimals >= 0 ? m.decimals : null;
   return new Map(ps.map((p) => {
     const q = other(p), b = B.get(q), qUsd = q === USDG ? 1 : q in QUOTE_DECIMALS ? eu : b?.usd ?? null, dq = QUOTE_DECIMALS[q] ?? b?.dec, pn = L.get(p.pool);
-    return [p.pool, qUsd == null || dq == null ? null : poolState(p.venue, p.token0 === token, dt, dq, qUsd, stOf(p.venue, tip.get(p.pool)!, pn ? pn / qUsd : null))];
+    return [p.pool, { ...(qUsd == null || dq == null ? null : poolState(p.venue, p.token0 === token, dt, dq, qUsd, stOf(p.venue, tip.get(p.pool)!, pn ? pn / qUsd : null))), notMarket: notMarket(p, tip.get(p.pool), still) }];
   }));
 }
 
@@ -317,7 +339,7 @@ export async function choosePools(choose: string[], cv: [{ token: string; pool: 
   const ps = [...new Set(c.map((x) => x.pool))], P = new Map<string, Omit<Pool, "token" | "v24" | "raw24" | "v" | "official">>();
   // parameters travel in the URL: chunks of 500 pools (~35 KB)
   for (const r of (await Promise.all(Array.from({ length: Math.ceil(ps.length / 500) }, (_, i) => rows<Omit<Pool, "token" | "v24" | "raw24" | "v" | "official">>(
-    `SELECT pool, toString(venue) AS venue, verified, token0, token1, toString(created_block) AS created_block, tick_spacing AS spacing, manager FROM pools FINAL
+    `SELECT pool, toString(venue) AS venue, verified, token0, token1, toString(created_block) AS created_block, tick_spacing AS spacing, manager, hooks FROM pools FINAL
      PREWHERE pool IN {p:Array(String)} WHERE ok = 1 AND (token0 IN {t:Array(String)} OR token1 IN {t:Array(String)})`, { p: ps.slice(i * 500, i * 500 + 500), t: choose })))).flat()) P.set(r.pool, r);
   const n = new Map(vols.map((x) => [`${x.token} ${x.pool}`, x]));
   const best = new Map<string, Pool>();
@@ -413,7 +435,7 @@ async function build(up: Up, tokens: string[], light = false): Promise<Map<strin
   const B = await bridgeUsd([...new Set([...P.values()].filter((p) => !sides(p.token0, p.token1)).map(other))]);
   const sideOf = (p: Pool) => sides(p.token0, p.token1) ?? (B.has(other(p)) ? { token: p.token, quote: other(p), tokenIs0: p.token0 === p.token } : null);
 
-  const [state, ago] = await Promise.all([tipState(up, [...P.values()].map((p) => ({ ...p, quote: other(p) }))), P.size ? rows<{ token: string; pool: string; pn: number; p1: number; p6: number; p24: number }>(
+  const [state, still, ago] = await Promise.all([tipState(up, [...P.values()].map((p) => ({ ...p, quote: other(p) }))), frozen([...P.values()]), P.size ? rows<{ token: string; pool: string; pn: number; p1: number; p6: number; p24: number }>(
     `SELECT token, pool, argMaxMerge(close_usd) AS pn, argMaxMergeIf(close_usd, minute < now() - INTERVAL 1 HOUR) AS p1, argMaxMergeIf(close_usd, minute < now() - INTERVAL 6 HOUR) AS p6,
        argMaxMergeIf(close_usd, minute < now() - INTERVAL 1 DAY) AS p24 FROM agg_candles_1m
      WHERE token IN {t:Array(String)} AND pool IN {p:Array(String)} AND minute >= now() - INTERVAL 14 DAY GROUP BY token, pool`,
@@ -438,6 +460,7 @@ async function build(up: Up, tokens: string[], light = false): Promise<Map<strin
         pool: p.pool, venue: p.venue, quote: sd.quote, quote_via: b ? sd.quote : null, verified: p.verified === 1, official: p.official === 1, created_block: Number(p.created_block) || null,
         price: ms?.price ?? null, price_usd: ms?.price != null && qUsd != null ? ms.price * qUsd : null,
         liquidity_usd: ms?.liquidityUsd ?? null, liquidity_quote_usd: ms?.quoteUsd ?? null, liquidity_kind: ms?.kind ?? null,
+        not_market_price: notMarket(p, state.get(p.pool), still),
         ...(p.venue === "v3" ? { liquidity_balances_usd: ms?.balancesUsd ?? null } : {}),
         ...(light ? {} : { volume_24h_usd: r2(VP.get(tk)?.v24), volume_24h_raw_usd: r2(VP.get(tk)?.raw24) }),
       };

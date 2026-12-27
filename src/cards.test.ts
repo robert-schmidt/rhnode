@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { band, memoMs, poolState, topTen } from "./cards.ts";
+import { band, canFillSwaps, memoMs, noLiquidity, poolState, topTen } from "./cards.ts";
 
 const near = (a: number | null | undefined, b: number, tol = 1e-9) => assert.ok(a != null && Math.abs(a - b) <= Math.abs(b) * tol, `${a} ≠ ${b}`);
 const X96 = 2n ** 96n;
@@ -67,4 +67,12 @@ test("memoMs: a card without a priced main pool is kept 3 s, a priced one 60 s",
   assert.equal(memoMs({ main_pool: null }), 3_000);
   assert.equal(memoMs({ main_pool: { price_usd: null } }), 3_000);
   assert.equal(memoMs({ main_pool: { price_usd: 0.0012 } }), 60_000);
+});
+
+test("not a market price: no liquidity at the price, or a hook that may fill the swap itself", () => {
+  assert.ok(noLiquidity("v4", { L: 0n }) && noLiquidity("v2", { r0: 5n, r1: 0n }));
+  assert.ok(!noLiquidity("v3", { L: 1n }) && !noLiquidity("v2", { r0: 5n, r1: 5n }) && !noLiquidity("curve", {}), "unread or real: no finding");
+  assert.ok(canFillSwaps("0x4ec8dc13e5e8a6dc90d55e8d438f28ff6dfe8088"), "bit 3, beforeSwapReturnsDelta");
+  assert.ok(!canFillSwaps("0xe5e702641ea86f4ae6cc3cdaed2b886f976be044"), "the Pons hook only takes a cut (bit 2)");
+  assert.ok(!canFillSwaps("") && !canFillSwaps(undefined) && !canFillSwaps("0x0000000000000000000000000000000000000000"));
 });
