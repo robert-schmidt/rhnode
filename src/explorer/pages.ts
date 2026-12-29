@@ -5,7 +5,7 @@ import { rows } from "../ch.ts";
 import { connect, L1 } from "../bus.ts";
 import { nitro } from "../chain/nitro.ts";
 import { cfg } from "../config.ts";
-import { ago, compact, stamp, eth, html, link, raw, REPO, short, sparkline, units, usd, utc, when, type Html } from "./html.ts";
+import { ago, compact, cut, stamp, eth, html, hx, link, raw, REPO, short, sparkline, units, usd, utc, when, type Html } from "./html.ts";
 import { bare, lookup, methods } from "./names.ts";
 import { requested } from "../watch.ts";
 import { chainCharts, type Range } from "./charts.ts";
@@ -39,7 +39,7 @@ async function tokens(addrs: string[]): Promise<Map<string, Token>> {
   const r = await rows<Token>("SELECT token, name, symbol, decimals, toString(total_supply) AS supply, holder_count, complete FROM serve_tokens FINAL WHERE token IN {a:Array(String)}", { a: [...new Set(addrs)] });
   return new Map(r.map((t) => [t.token, t]));
 }
-const sym = (t: Token | undefined, a: string) => (t?.symbol ? t.symbol.slice(0, 24) : short(a, 4));
+const sym = (t: Token | undefined, a: string) => (t?.symbol ? cut(t.symbol, 24) : short(a, 4));
 /** The method's name when it could be checked against the called contract (names.ts), else its selector. */
 const method = (to: string | null, input: string, names: Map<string, string>) => {
   if (!input || input === "0x") return "transfer";
@@ -47,7 +47,7 @@ const method = (to: string | null, input: string, names: Map<string, string>) =>
   return n ? bare(n) : s;
 };
 /** Most calls send no ETH: what they move is tokens (the Moved column). */
-const value = (wei: bigint | string) => (BigInt(wei) === 0n ? html`<span class="muted">0</span>` : eth(wei));
+const value = (wei: bigint | string) => (BigInt(wei) === 0n ? html`<span class="muted">0<span class="p"> ETH</span></span>` : eth(wei));
 
 type Move = { token: string; amount: bigint; nft: boolean };
 const movesOf = (logs: Log[]): Move[] => logs.filter((l) => l.topics[0] === TRANSFER && l.topics.length >= 3)
@@ -109,7 +109,7 @@ async function computeStats(): Promise<Stats> {
     return { w, b, t, span, n, fees };
   });
   const label = (w: number, span: number) => (w >= 86400 && span < w - 600 ? `${w / 3600} h (have ${Math.round(span / 3600)} h)` : w >= 3600 ? `${w / 3600} h` : `${w / 60} min`);
-  const gwei = (wei: number) => `${(wei / 1e9).toPrecision(3)} gwei`;
+  const g3 = (wei: number) => (wei / 1e9).toPrecision(3), gwei = (wei: number) => `${g3(wei)} gwei`;
   const ethUsd = px?.eth ?? 0;
   const feeEth = (wei: bigint) => Number(wei) / 1e18;
   const row = (name: string, f: (c: (typeof cols)[number]) => unknown) => html`<tr><th>${name}</th>${cols.map((c) => html`<td>${c.b && c.t ? f(c) : "—"}</td>`)}</tr>`;
@@ -128,12 +128,14 @@ ${tile(ethUsd ? usd(feeEth(h1.fees) * ethUsd) : `${feeEth(h1.fees).toFixed(3)} E
 <div class="tw"><table class="stats-table"><tr><th></th>${cols.map((c) => html`<th>${label(c.w, c.span)}</th>`)}</tr>
 ${row("Transactions", (c) => c.n.toLocaleString("en-US"))}
 ${row("Tx per second", (c) => (c.n / c.span).toFixed(1))}
-${row("Block time", (c) => `${((c.span / Number(c.b!.blocks)) * 1000).toFixed(0)} ms`)}
-${row("Gas per second", (c) => `${(Number(c.b!.gas) / c.span / 1e6).toFixed(1)} Mgas`)}
-${row("Gas price (median / p90)", (c) => `${gwei(c.t!.gp50)} / ${gwei(c.t!.gp90)}`)}
-${row("Base fee (avg)", (c) => gwei(c.b!.bf))}
-${row("Fees paid", (c) => `${feeEth(c.fees).toFixed(4)} ETH${ethUsd ? ` (${usd(feeEth(c.fees) * ethUsd)})` : ""}`)}
-${row("Avg fee per tx", (c) => (ethUsd && c.n ? `$${((feeEth(c.fees) / c.n) * ethUsd).toFixed(5)}` : `${(feeEth(c.fees) / Math.max(1, c.n)).toExponential(2)} ETH`))}
+${row("Block time, ms", (c) => ((c.span / Number(c.b!.blocks)) * 1000).toFixed(0))}
+${row("Gas per second, Mgas", (c) => (Number(c.b!.gas) / c.span / 1e6).toFixed(1))}
+${row("Gas price, gwei (median)", (c) => g3(c.t!.gp50))}
+${row("Gas price, gwei (p90)", (c) => g3(c.t!.gp90))}
+${row("Base fee, gwei (avg)", (c) => g3(c.b!.bf))}
+${row("Fees paid, ETH", (c) => feeEth(c.fees).toFixed(4))}
+${ethUsd ? row("Fees paid, USD", (c) => usd(feeEth(c.fees) * ethUsd).slice(1)) : ""}
+${row(`Avg fee per tx, ${ethUsd ? "USD" : "ETH"}`, (c) => (ethUsd ? ((feeEth(c.fees) / Math.max(1, c.n)) * ethUsd).toFixed(5) : (feeEth(c.fees) / Math.max(1, c.n)).toExponential(2)))}
 ${row("Failed (user txs)", (c) => `${(failed(c) * 100).toFixed(1)}%`)}
 ${row("Active senders", (c) => Number(c.t!.senders).toLocaleString("en-US"))}
 ${row("Contracts created", (c) => Number(c.t!.creates).toLocaleString("en-US"))}
@@ -232,7 +234,7 @@ export async function block(rpc: Rpc, id: string): Promise<Page> {
 <dt>Gas used</dt><dd>${num(b.gasUsed).toLocaleString("en-US")} of ${num(b.gasLimit).toLocaleString("en-US")}</dd>
 ${b.baseFeePerGas ? html`<dt>Base fee</dt><dd>${units(big(b.baseFeePerGas), 9, 4)} gwei</dd>` : ""}
 ${b.l1BlockNumber ? html`<dt>L1 block</dt><dd>${num(b.l1BlockNumber).toLocaleString("en-US")}</dd>` : ""}</dl>
-<h2>Transactions</h2><div class="tw"><table><tr><th>#</th><th>Tx</th><th>Method</th><th>From</th><th>To</th><th>Moved</th><th>Value</th></tr>
+<h2>Transactions</h2><div class="tw"><table class="r r-blk"><tr><th>#</th><th>Tx</th><th>Method</th><th>From</th><th>To</th><th>Moved</th><th>Value</th></tr>
 ${b.transactions.map((t) => { const r = rc.get(t.hash.toLowerCase()), sys = t.type === "0x6a";
   return html`<tr${r && num(r.status) !== 1 && !sys ? html` class="failed"` : ""}><td>${num(t.transactionIndex)}</td><td>${link("tx", t.hash)}</td>
 <td><span class="tag">${sys ? "ArbOS block start" : t.to ? method(t.to, t.input, names) : "create"}</span></td>
@@ -275,11 +277,11 @@ export async function tx(rpc: Rpc, hash: string): Promise<Page> {
 <dt>Method</dt><dd><span class="tag">${t.type === "0x6a" ? "ArbOS block start" : t.to ? method(t.to, t.input, checked) : "create"}</span> ${sig ? html`<span class="muted mono small">${sig}</span>` : ""}</dd>
 <dt>Value</dt><dd>${eth(big(t.value))}</dd><dt>Fee</dt><dd>${units(fee, 18, 12)} ETH</dd>
 <dt>Gas used</dt><dd>${num(r.gasUsed).toLocaleString("en-US")} of ${num(t.gas).toLocaleString("en-US")}</dd><dt>Nonce</dt><dd>${num(t.nonce)}</dd></dl>
-${transfers.length ? html`<h2>Token transfers</h2><div class="tw"><table><tr><th>Token</th><th>From</th><th>To</th><th>Amount</th></tr>
+${transfers.length ? html`<h2>Token transfers</h2><div class="tw"><table class="r r-mv"><tr><th>Token</th><th>From</th><th>To</th><th>Amount</th></tr>
 ${transfers.map((l) => { const a = l.address.toLowerCase(), m = meta.get(a); return html`<tr><td>${link("address", a, sym(m, a))}</td><td>${link("address", addr(l.topics[1]))}</td>
 <td>${link("address", addr(l.topics[2]))}</td><td>${l.topics.length === 4 ? `#${big(l.topics[3]).toString()}` : m ? units(big(l.data), m.decimals) : big(l.data).toString()}</td></tr>`; })}</table></div>` : ""}
 <h2>Logs (${r.logs.length})</h2>
-${r.logs.map((l) => html`<details class="log"><summary><span class="muted">#${num(l.logIndex)}</span> ${link("address", l.address)} <span class="tag">${names.has(l.topics[0] ?? "") ? bare(names.get(l.topics[0])!) : short(l.topics[0] ?? "anonymous")}</span></summary>
+${r.logs.map((l) => html`<details class="log"><summary><span class="muted">#${num(l.logIndex)}</span> ${link("address", l.address)} <span class="tag">${names.has(l.topics[0] ?? "") ? bare(names.get(l.topics[0])!) : hx(l.topics[0] ?? "anonymous")}</span></summary>
 <dl>${l.topics.map((tp, i) => html`<dt>topic${i}</dt><dd class="mono wrap">${tp}</dd>`)}<dt>data</dt><dd class="mono wrap">${l.data}</dd></dl></details>`)}
 <details><summary>Input data (${(t.input.length - 2) / 2} bytes)</summary><p class="mono wrap">${t.input}</p></details>` };
 }
@@ -428,7 +430,7 @@ export async function address(rpc: Rpc, a: string, q: URLSearchParams): Promise<
     tokens(tfs.map((t) => t.token)), methods(rpc, txs.map((t) => ({ to: t.to || null, input: t.created ? "" : t.selector }))),
     tok ? tokenSection(rpc, a, tok) : Promise.resolve(html``),
   ]);
-  const title = tok ? `${tok.name || tok.symbol || "Token"} (${tok.symbol})` : isContract ? "Contract" : "Address";
+  const title = tok ? `${cut(tok.name || tok.symbol || "Token", 60)} (${cut(tok.symbol, 20)})` : isContract ? "Contract" : "Address";
   return { status: 200, title: `${title} ${short(a)}`, refresh: cov.from && !txb && !tfb ? 60 : undefined, body: html`
 ${tok && cfg.explorer.tokenLinks.length ? html`<div class="ttl"><h1>${title}</h1><div class="acts">${cfg.explorer.tokenLinks.map((l) =>
   html`<a class="act act-${l.icon}" href="${l.url.replaceAll("{token}", a)}" target="_blank" rel="noopener sponsored"${l.code ? html` data-ref="${l.code}"${l.note ? html` data-note="${l.note}"` : ""}` : ""}>${Object.hasOwn(ICONS, l.icon) ? ICONS[l.icon] : ""}${l.text}</a>`)}</div></div>${cfg.explorer.tokenLinks.some((l) => l.code) ? html`<dialog id="ref" aria-labelledby="ref-t"><div class="refbox"><h3 id="ref-t"></h3>
@@ -451,12 +453,12 @@ ${fund.funded.length ? html`<h3>Earliest ETH sent <span class="muted small">(the
 ${cov.from ? html`<p class="loading"><span class="spin"></span> ${cov.scan == null
   ? html`Older ones (before block ${cov.from}) are indexed once our node has finished syncing.`
   : html`Older ones are being indexed from our node, newest first: ${(100 * (cov.golive - cov.scan) / cov.golive).toFixed(1)}% done.`} This page refreshes itself.</p>` : ""}
-${txs.length ? html`<div class="tw"><table><tr><th>Tx</th><th>Time (UTC)</th><th>Method</th><th>From → To</th><th>Value</th></tr>
+${txs.length ? html`<div class="tw"><table class="r r-tx"><tr><th>Tx</th><th>Time (UTC)</th><th>Method</th><th>From → To</th><th>Value</th></tr>
 ${txs.map((t) => html`<tr${t.status ? "" : html` class="failed"`}><td>${link("tx", t.hash)}</td><td>${when(t.ts)}</td><td><span class="tag">${method(t.to || null, t.created ? "" : t.selector, names)}</span></td>
 <td>${t.from === a ? html`<b>self</b>` : link("address", t.from)} → ${t.created ? "new contract" : t.to === a ? html`<b>self</b>` : t.to ? link("address", t.to) : "—"}</td><td>${value(t.v)}</td></tr>`)}</table></div>
 ${txs.length === 25 ? html`<nav class="pager"><a href="/address/${a}?txb=${txs.at(-1)!.block}${tfb ? `&tfb=${tfb}` : ""}">older →</a></nav>` : ""}` : html`<p class="muted">None${cov.from ? " since then" : ""}.</p>`}
 <h2>Token transfers <span class="muted small">(ERC-20, since our history starts)</span></h2>
-${tfs.length ? html`<div class="tw"><table><tr><th>Tx</th><th>Time (UTC)</th><th>Token</th><th>From → To</th><th>Amount</th></tr>
+${tfs.length ? html`<div class="tw"><table class="r r-tx"><tr><th>Tx</th><th>Time (UTC)</th><th>Token</th><th>From → To</th><th>Amount</th></tr>
 ${tfs.map((t) => { const m = tmeta.get(t.token); return html`<tr><td>${link("tx", t.tx_hash)}</td><td>${when(t.ts)}</td><td>${link("address", t.token, sym(m, t.token))}</td>
 <td>${t.from === a ? html`<b>self</b>` : link("address", t.from)} → ${t.to === a ? html`<b>self</b>` : link("address", t.to)}</td><td>${m ? units(t.amt, m.decimals) : t.amt}</td></tr>`; })}</table></div>
 ${tfs.length === 25 ? html`<nav class="pager"><a href="/address/${a}?tfb=${tfs.at(-1)!.block}${txb ? `&txb=${txb}` : ""}">older →</a></nav>` : ""}` : html`<p class="muted">None.</p>`}` };
@@ -470,11 +472,11 @@ function chainTable(c: Awaited<ReturnType<typeof fundingChain>>, hash: Map<strin
   const origin = c.hops[0].peer;
   return html`<h3>Funding chain <span class="muted small">(each wallet's first ETH funder, back to where the ETH came from: ${c.end})</span></h3>
 <p>Initial funder: ${link("address", origin, origin)}${flag(c.labels.get(origin))}${funded(c.hubs.get(origin))}${BRIDGE[c.hops[0].type] ? html` <span class="tag">${BRIDGE[c.hops[0].type]}</span>` : ""}</p>
-<div class="tw"><table><tr><th>Step</th><th>From</th><th>To</th><th>Value</th><th>Time (UTC)</th><th>Tx</th></tr>
+<div class="tw"><table class="r r-chain"><tr><th>Step</th><th>From</th><th>To</th><th>Value</th><th>Time (UTC)</th><th>Tx</th></tr>
 ${c.hops.map((e, i) => { const h = hash.get(`${e.block}:${e.tx_index}`); return html`<tr><td>${i + 1}</td><td>${link("address", e.peer)}${flag(c.labels.get(e.peer))}</td>
 <td>${i === c.hops.length - 1 ? html`<b>this wallet</b>` : link("address", e.dst)}</td><td>${value(e.v)}</td><td>${when(e.ts)}</td><td>${h ? link("tx", h) : link("block", e.block)}</td></tr>`; })}</table></div>`;
 }
-const edges = (es: Edge[], hash: Map<string, string>, who: (e: Edge) => Html | string) => html`<div class="tw"><table><tr><th>Tx</th><th>Time (UTC)</th><th>Address</th><th>Value</th></tr>
+const edges = (es: Edge[], hash: Map<string, string>, who: (e: Edge) => Html | string) => html`<div class="tw"><table class="r r-edge"><tr><th>Tx</th><th>Time (UTC)</th><th>Address</th><th>Value</th></tr>
 ${es.map((e) => { const h = hash.get(`${e.block}:${e.tx_index}`); return html`<tr><td>${h ? link("tx", h) : link("block", e.block)}</td><td>${when(e.ts)}</td>
 <td>${who(e)}${BRIDGE[e.type] ? html` <span class="tag">${BRIDGE[e.type]}</span>` : ""}</td><td>${value(e.v)}</td></tr>`; })}</table></div>`;
 
@@ -543,22 +545,22 @@ ${thin || oneSided || wash || one ? html`<p class="note small">${thin
   ? html`<b>Thin liquidity:</b> the last price values the token at ${usd(card!.fdv_usd!)} (FDV), but a seller can get only ${usd(mp?.liquidity_quote_usd ?? 0)} out of its main pool. The price says little about what the token is worth: typical of a rug, a dead pool or a pumped micro-pool. ` : ""}${oneSided ? html`<b>One-sided pool:</b> it holds ${usd(mp!.liquidity_usd!)} in all, but only ${usd(mp!.liquidity_quote_usd!)} of it is ${QUOTES[mp!.quote] ?? "the quote asset"}, which is what a seller receives. ` : ""}${wash
   ? html`<b>Wash trading:</b> ${usd(d!.volume_raw_usd)} of swaps in 24 h, but buys and sells inside the same transactions cancel out to ${usd(d!.volume_usd)}. ` : ""}${one
   ? html`<b>One wallet:</b> ${link("address", one.wallet)} made ${(one.share * 100).toFixed(1)}% of the 24 h trading.` : ""}</p>` : ""}
-<dl><dt>Name</dt><dd>${tok.name}</dd><dt>Symbol</dt><dd>${tok.symbol}</dd><dt>Decimals</dt><dd>${tok.decimals}</dd>
+<dl><dt>Name</dt><dd>${cut(tok.name, 200)}</dd><dt>Symbol</dt><dd>${cut(tok.symbol, 60)}</dd><dt>Decimals</dt><dd>${tok.decimals}</dd>
 <dt>Total supply</dt><dd>${units(supply, tok.decimals, 2)}</dd>
 ${card?.complete ? html`<dt>Circulating</dt><dd>${amt(card.circulating_supply)} <span class="muted small">(locked ${amt(card.locked_supply)}, burned ${amt(card.burned_supply)})</span></dd>`
   : html`<dt>Circulating</dt><dd><span class="muted small">Holders are counted from our history; circulating supply and the top 10 come once the token's older history is indexed.</span></dd>`}
 ${card?.launch_block ? html`<dt>Launched</dt><dd>${card.launchpad ? html`<span class="tag">${card.launchpad}</span> ` : ""}in block ${link("block", card.launch_block)}${card.creator ? html` by ${link("address", card.creator)}` : ""}</dd>` : ""}
-${mp ? html`<dt>Main pool</dt><dd><span class="mono">${short(mp.pool)}</span> <span class="tag">${mp.venue}</span> against ${quote(mp.quote)}${mp.verified ? "" : html` <span class="bad small">unverified</span>`}
+${mp ? html`<dt>Main pool</dt><dd><span class="mono">${hx(mp.pool)}</span> <span class="tag">${mp.venue}</span> against ${quote(mp.quote)}${mp.verified ? "" : html` <span class="bad small">unverified</span>`}
 <span class="muted small">liquidity ${money(mp.liquidity_usd)} in all, ${money(mp.liquidity_quote_usd)} on the sell side</span></dd>` : ""}
 ${d ? html`<dt>Trades, 24 h</dt><dd>${d.buys.toLocaleString("en-US")} buys by ${d.buyers.toLocaleString("en-US")} wallets, ${d.sells.toLocaleString("en-US")} sells by ${d.sellers.toLocaleString("en-US")}${d.top_wallet
   ? html` <span class="muted small">(largest trader ${link("address", d.top_wallet.wallet)}: ${(d.top_wallet.share * 100).toFixed(1)}%)</span>` : ""}</dd>` : ""}</dl>
-${chart.length ? html`<h3>Price, last 7 days <span class="muted small">(hourly close, pool ${short(chartPool!)}${own.some((p) => p.vn === "curve" && p.pool !== chartPool) ? " and its launch curve before" : ""})</span></h3>${sparkline(chart.map((r) => [r.h, r.c]))}` : ""}
-${pools.length ? html`<h3>Pools (24 h)</h3><div class="tw"><table><tr><th>Pool</th><th>Venue</th><th>Quote</th><th class="num">Volume</th><th class="num">Gross</th><th></th></tr>
-${pools.map((p) => html`<tr><td class="mono">${short(p.pl)}</td><td>${p.v}</td><td>${quote(p.q)}</td><td class="num">${usd(p.vol)}</td><td class="num muted">${usd(p.raw)}</td>
+${chart.length ? html`<h3>Price, last 7 days <span class="muted small">(hourly close, pool ${hx(chartPool!)}${own.some((p) => p.vn === "curve" && p.pool !== chartPool) ? " and its launch curve before" : ""})</span></h3>${sparkline(chart.map((r) => [r.h, r.c]))}` : ""}
+${pools.length ? html`<h3>Pools (24 h)</h3><div class="tw"><table class="r r-pool"><tr><th>Pool</th><th>Venue</th><th>Quote</th><th class="num">Volume</th><th class="num">Gross</th><th></th></tr>
+${pools.map((p) => html`<tr><td class="mono">${hx(p.pl)}</td><td>${p.v}</td><td>${quote(p.q)}</td><td class="num">${usd(p.vol)}</td><td class="num muted">${usd(p.raw)}</td>
 <td>${p.pl === mp?.pool ? html`<span class="tag">main</span> ` : ""}${p.vf ? "" : html`<span class="bad small">unverified</span> `}${washy(p.vol, p.raw) ? html`<span class="bad small">wash</span> ` : ""}${p.hk && !/^0x0*$/.test(p.hk) ? html`<span class="tag">hook</span>` : ""}</td></tr>`)}</table></div>
 <p class="muted small">Volume is net: a transaction's buys and sells in one pool cancel, so round trips (wash trading) count for nothing; Gross counts every swap. Sell-side liquidity is the ETH or USDG a seller can receive from the main pool within ×/÷10,000 of the price.</p>` : ""}
 <div data-frag="/early/${t}"><h3>Early buyers</h3><p class="muted">Loading…</p></div>
-${holders.length ? html`<h3>Top holders</h3><div class="tw"><table><tr><th>Holder</th><th></th><th>Balance</th><th>Share</th></tr>
+${holders.length ? html`<h3>Top holders</h3><div class="tw"><table class="r r-hold"><tr><th>Holder</th><th></th><th>Balance</th><th>Share</th></tr>
 ${holders.map((h) => html`<tr><td>${link("address", h.holder)}</td><td>${what(h.holder)}</td><td>${units(h.bal, tok.decimals, 2)}</td><td>${supply > 0n ? `${(Number((BigInt(h.bal) * 10000n) / supply) / 100).toFixed(2)}%` : ""}</td></tr>`)}</table></div>
 <p class="muted small">The top 10 share leaves out pools, lockers, burn addresses and other protocol contracts.</p>` : ""}`;
 }
@@ -580,7 +582,7 @@ function earlyTable(e: Early, lab: Map<string, Label>): Html {
   const fund = (b: Early["buyers"][number]) => !b.funding ? html`<span class="muted">—</span>` : html`${link("address", b.funding.funder)}${flag(lab.get(b.funding.funder))}${b.funding.funder_is_deployer
     ? html` <span class="bad small">deployer</span>` : b.funding.funder_shared_with_deployer ? html` <span class="bad small">deployer's funder</span>` : ""}${b.funding.funder_peers > 1 ? html` <span class="muted small">funded ${b.funding.funder_peers.toLocaleString("en-US")}</span>` : ""}`;
   return html`<h3>Early buyers <span class="muted small">(first ${EARLY_BLOCKS} blocks after the ${e.launch_source === "pool" ? "first pool" : e.launch_source === "mint" ? "first mint" : `${e.launch_source} launch`} in block ${link("block", e.launch_block)}${e.closed ? "" : ", still open"})</span></h3>
-<div class="tw"><table><tr><th>#</th><th>Wallet</th><th>Via</th><th class="num">Paid</th><th class="num">Supply</th><th>Now</th><th>Funded by</th><th></th></tr>
+<div class="tw"><table class="r r-early"><tr><th>#</th><th>Wallet</th><th>Via</th><th class="num">Paid</th><th class="num">Supply</th><th>Now</th><th>Funded by</th><th></th></tr>
 ${e.buyers.map((b) => html`<tr><td>${link("tx", b.tx_hash, String(b.rank))}</td><td>${link("address", b.wallet)}${flag(lab.get(b.wallet))}${b.wallet === e.deployer ? html` <span class="bad small">deployer</span>` : ""}</td><td>${b.via}</td>
 <td class="num">${money(b.usd_in)}</td><td class="num">${b.pct == null ? "" : `${b.pct.toFixed(2)}%`}</td><td>${now(b)}</td><td>${fund(b)}</td><td>${tags(b)}</td></tr>`)}</table></div>
 <p class="muted small">Wallets that received the token and kept a net positive amount in the window, curve and pool buys alike; pools, curves, protocol contracts and ${e.skipped} other market addresses aren't buyers. Same-number tags mark wallets that bought in one transaction, with one signer, or in one block. "Moved out" sent tokens away without selling (a side wallet, often).</p>`;
@@ -640,7 +642,7 @@ export async function hint(rpc: Rpc, a: string): Promise<Page> {
     call<string>(rpc, "eth_getCode", [a, "latest"]).catch(() => "0x"),
   ]);
   const kind = t ? "Token" : code && code !== "0x" ? "Contract" : "Wallet";
-  return { status: 200, title: "", fragment: true, body: html`<a href="/address/${a}"><span class="tag">${kind}</span> ${t ? html`${t.symbol || short(a)} <span class="muted">${t.name}</span>` : short(a)}</a>` };
+  return { status: 200, title: "", fragment: true, body: html`<a href="/address/${a}"><span class="tag">${kind}</span> ${t ? html`${t.symbol ? cut(t.symbol, 24) : short(a)} <span class="muted">${cut(t.name, 60)}</span>` : short(a)}</a>` };
 }
 
 export async function search(rpc: Rpc, q: string): Promise<Page> {
@@ -658,6 +660,6 @@ export async function search(rpc: Rpc, q: string): Promise<Page> {
      WHERE positionCaseInsensitiveUTF8(symbol, {s:String}) > 0 OR positionCaseInsensitiveUTF8(name, {s:String}) > 0
      ORDER BY lower(symbol) = lower({s:String}) DESC, holder_count DESC LIMIT 25`, { s });
   return { status: 200, title: `Search: ${s}`, body: html`<h1>Tokens matching “${s}”</h1>
-${hits.length ? html`<div class="tw"><table><tr><th>Token</th><th>Name</th><th>Holders</th></tr>${hits.map((h) => html`<tr><td>${link("address", h.token, h.symbol || short(h.token))}</td><td>${h.name}</td><td>${Number(h.holder_count).toLocaleString("en-US")}</td></tr>`)}</table></div>`
+${hits.length ? html`<div class="tw"><table class="r r-find"><tr><th>Token</th><th>Name</th><th>Holders</th></tr>${hits.map((h) => html`<tr><td>${link("address", h.token, h.symbol ? cut(h.symbol, 24) : undefined)}</td><td>${cut(h.name, 60)}</td><td>${Number(h.holder_count).toLocaleString("en-US")}<span class="p"> holders</span></td></tr>`)}</table></div>`
     : html`<p class="muted">No token matches.</p>`}` };
 }

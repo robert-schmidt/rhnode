@@ -13,7 +13,7 @@ header form { display: flex; flex: 1; max-width: 560px; gap: 6px; position: rela
 .hint .tag { margin-right: 6px; }
 header input, main input { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); font: inherit; }
 header button, main button { padding: 8px 14px; border: 0; border-radius: 6px; background: var(--acc); color: #fff; font: inherit; cursor: pointer; }
-main { max-width: 1400px; margin: 0 auto; padding: 16px; min-width: 0; }
+main { max-width: 1400px; margin: 0 auto; padding: 16px; min-width: 0; overflow-wrap: anywhere; } /* a hash or a token's name never widens the page */
 footer { max-width: 1400px; margin: 24px auto; padding: 16px; color: var(--muted); font-size: 13px; border-top: 1px solid var(--line); }
 @media (pointer: coarse), (max-width: 640px) { footer a { display: inline-block; padding: 0 6px; line-height: 2.8; } } /* finger-sized rows: the links were 15 px tall in a wrapped run */
 h1 { font-size: 22px; margin: 8px 0 12px; } h2 { font-size: 17px; margin: 24px 0 8px; } h3 { font-size: 15px; margin: 18px 0 6px; }
@@ -34,7 +34,7 @@ dt { color: var(--muted); } dd { margin: 0; min-width: 0; }
 .ok { color: var(--acc); font-weight: 600; } .bad { color: var(--bad); font-weight: 600; }
 .tag { display: inline-block; padding: 0 6px; border-radius: 4px; background: var(--tag); font-size: 12px; font-family: ui-monospace, Menlo, monospace; }
 .stats { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 8px; }
-.stats div { flex: 1 1 150px; min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 10px 14px; }
+.stats div { flex: 1 1 150px; min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; }
 .stats b { display: block; font-size: 19px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .stats span { color: var(--muted); font-size: 13px; }
 .cols { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 16px; } .cols > section { min-width: 0; }
 @media (max-width: 1000px) { .cols { grid-template-columns: minmax(0, 1fr); } }
@@ -85,7 +85,7 @@ h2 .live { display: inline-flex; align-items: center; gap: 6px; margin-left: 8px
 @media (max-width: 640px) {
   .stats { gap: 8px; } .stats div { flex-basis: calc(50% - 4px); padding: 8px 10px; } .stats b { font-size: 16px; }
   .feed li { padding: 8px 10px; min-height: 0; }
-  .feed.blocks li { grid-template-columns: minmax(0, 1fr) 44px 96px; }
+  .feed.blocks li { grid-template-columns: minmax(0, 1fr) 36px 84px; gap: 4px 10px; }
   .feed.txs li { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "h mv" "ft ft"; }
   .feed.txs .h { grid-area: h; } .feed.txs .mv { grid-area: mv; max-width: 45vw; } .feed.txs .ft { grid-area: ft; display: flex; gap: 6px; flex-wrap: wrap; font-size: 13px; }
   .feed.txs .ft .sub { display: inline; margin: 0; font-size: 13px; }
@@ -130,3 +130,35 @@ dialog#ref::backdrop { background: rgb(0 0 0 / .6); }
 .refcode .mono { font-size: 20px; font-weight: 700; color: var(--acc); user-select: all; }
 .refgo { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .refgo button { border: 0; background: none; color: var(--muted); font: inherit; cursor: pointer; padding: 8px; }
+/* phones: smaller text, shorter hashes (.x is a hash's middle), and each table row as two lines, so nothing runs off the screen */
+.x { font-style: normal; } .p { display: none; }
+@media (max-width: 640px) {
+  main .x { display: none; } .p { display: inline; }
+  h1 { font-size: 20px; } h2 { font-size: 16px; }
+  header input, main input { font-size: 16px; } header input::placeholder { font-size: clamp(12px, 3.6vw, 13px); } /* under 16 px, iOS zooms the page in at a tap */
+  /* a whole address (42 characters of 0.62 em) on one line inside a card; a hash takes two */
+  dd.mono, dd .mono, p.mono, p > .mono { font-size: clamp(10px, calc((100vw - 52px) / 26.2), 13px); }
+  .stats span { font-size: 12px; }
+  .feed .mono { font-size: 12px; } .feed.txs .hms { display: none; } .feed.txs .h .sub { white-space: normal; }
+  table { font-size: 12.5px; } .tw .mono { font-size: 12px; } .tw .tag, .tw .small { font-size: 11px; }
+  .tag { max-width: 100%; } figure.ch :is(th, td) { white-space: normal; }
+  table.r, .r tbody { display: block; }
+  .r tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding: 7px 10px; border-bottom: 1px solid var(--line); } .r tr:last-child { border-bottom: 0; }
+  .r tr:has(th) { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); } /* still read out */
+  .r tr::before { content: ""; order: 5; flex-basis: 100%; } /* the line break: a cell's order says which line it is on */
+  .r td { order: 1; padding: 0; border: 0; white-space: normal; min-width: 0; max-width: 100%; } .r td:empty { display: none; }
+  .r-blk td:nth-child(n+4):nth-child(-n+6), .r-mv td:nth-child(2), .r-mv td:nth-child(3), .r-tx td:nth-child(2), .r-tx td:nth-child(4), .r-chain td:nth-child(n+4),
+  .r-edge td:nth-child(-n+2), .r-pool td:nth-child(4), .r-pool td:nth-child(5), .r-early td:nth-child(n+4):not(:nth-child(6)) { order: 6; }
+  .r-tx td:nth-child(2) { order: 7; }
+  .r-tx td:nth-child(2), .r-edge td:nth-child(2), .r-chain td:nth-child(5), .r-tx td:last-child, .r-blk td:nth-child(6), .r-blk td:last-child, .r-mv td:last-child, .r-edge td:last-child,
+  .r-pool td:last-child, .r-hold td:nth-child(3), .r-early td:nth-child(6), .r-find td:last-child { margin-left: auto; text-align: right; }
+  .r-tx td:nth-child(2), .r-edge td:nth-child(2), .r-chain td:nth-child(5), .r-find td:last-child { color: var(--muted); }
+  .r-hold tr::before, .r-find tr::before { display: none; } .r-hold td:last-child { min-width: 46px; text-align: right; }
+  .r-blk td:nth-child(5)::before, .r-mv td:nth-child(3)::before, .r-chain td:nth-child(3)::before { content: "→ "; color: var(--muted); } .r-blk td:nth-child(5), .r-mv td:nth-child(3) { margin-left: -4px; }
+  .r-chain td:nth-child(2), .r-early td:nth-child(2) { max-width: calc(100% - 28px); } /* a labelled address stays beside its number */
+  .r-pool td:nth-child(4)::before { content: "net "; color: var(--muted); } .r-pool td:nth-child(5)::before { content: "gross "; }
+  .r-early td:nth-child(4)::before { content: "paid "; color: var(--muted); } .r-early td:nth-child(5):not(:empty)::after { content: " of supply"; color: var(--muted); } .r-early td:nth-child(7)::before { content: "funded by "; color: var(--muted); }
+  /* the Network table: a measure's name on its own line, its five periods under it */
+  .stats-table, .stats-table tbody { display: block; } .stats-table tr { display: grid; grid-template-columns: 4fr 4fr 4fr 5fr 6fr; column-gap: 4px; padding: 5px 7px; border-bottom: 1px solid var(--line); } .stats-table tr:last-child { border-bottom: 0; }
+  .stats-table :is(th, td) { padding: 1px 0; border: 0; font-size: 11.5px; } .stats-table th:first-child { grid-column: 1 / -1; color: var(--muted); } .stats-table th:first-child:empty { display: none; }
+}

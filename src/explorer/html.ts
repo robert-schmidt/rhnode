@@ -53,7 +53,7 @@ export function page(title: string, body: Html, opts: { q?: string; refresh?: nu
 <title>${title} · Robinhood Chain Explorer</title>${FAVICON ? html`<link rel="icon" type="${FAVICON.type}" href="${FAVICON.path}">` : ""}<link rel="stylesheet" href="${CSS_PATH}">${cfg.explorer.ga ? html`<script src="https://www.googletagmanager.com/gtag/js?id=${cfg.explorer.ga}" async></script>` : ""}<script src="${JS_PATH}" defer></script>
 <meta name="description" content="Robinhood Chain (4663) block explorer served from our own node and indexer."><!--rhh--></head>
 <body><header><div class="bar"><a class="brand" href="/">${LOGO ? html`<img src="${LOGO.path}" alt="" width="28" height="28">` : ""}Robinhood <span>Chain</span> Explorer</a>
-<form action="/search" method="get" role="search"><input name="q" value="${opts.q ?? ""}" maxlength="100" placeholder="Block, tx hash, address or token" aria-label="Search" autocomplete="off" enterkeyhint="search"><button>Search</button></form></div></header>
+<form action="/search" method="get" role="search"><input name="q" value="${opts.q ?? ""}" maxlength="100" placeholder="Block, tx, address or token" aria-label="Search" autocomplete="off" enterkeyhint="search"><button>Search</button></form></div></header>
 <main>${body}</main>
 <footer>Robinhood Chain (4663), read from our own node${site.l1 ? " (which follows Ethereum through our own L1 node)" : ""} and ClickHouse index. An independent explorer, not affiliated with Robinhood.
 ${cfg.explorer.credit ? html`<a href="${cfg.explorer.credit.url}" rel="noopener">${cfg.explorer.credit.text}</a> · ` : ""}${cfg.explorer.social ? html`<a href="${cfg.explorer.social.url}" rel="noopener">${cfg.explorer.social.text}</a> · ` : ""}Open source:
@@ -72,8 +72,12 @@ export const withToken = (page: string, token: string | null) => page.replace("<
 // --- formatters (PURE) ---
 
 export const short = (h: string, n = 8) => (h.length > 2 * n + 2 ? `${h.slice(0, n + 2)}…${h.slice(-n)}` : h);
+/** short() with its middle marked (.x): a phone shows 0x821f…870c where a wide screen shows 0x821fd848…0120870c. */
+export const hx = (h: string) => (h.length > 18 ? html`${h.slice(0, 6)}<i class="x">${h.slice(6, 10)}</i>…<i class="x">${h.slice(-8, -4)}</i>${h.slice(-4)}` : html`${h}`);
+/** Chain text (a token's name can be 34,000 characters) cut to n characters. */
+export const cut = (s: string, n: number) => { const c = [...s.slice(0, 2 * n + 2)]; return c.length > n ? c.slice(0, n - 1).join("").trimEnd() + "…" : s; };
 export const link = (kind: "block" | "tx" | "address", id: string | number, text?: string) =>
-  html`<a class="mono" href="/${kind}/${String(id)}">${text ?? (kind === "block" ? Number(id).toLocaleString("en-US") : short(String(id)))}</a>`;
+  html`<a class="mono" href="/${kind}/${String(id)}">${text ?? (kind === "block" ? Number(id).toLocaleString("en-US") : hx(String(id)))}</a>`;
 
 /** A raw integer amount with `decimals`, at most `max` fraction digits, thousands separated. */
 export function units(v: bigint | string | number, decimals: number, max = 6): string {
@@ -97,12 +101,12 @@ export function ago(unix: number, now = Date.now() / 1000): string {
 export const utc = (unix: number) => new Date(unix * 1000).toISOString().replace("T", " ").slice(0, 19) + " UTC";
 /** The block time in UTC, date and time, its age on hover. */
 export const when = (unix: number, now = Date.now() / 1000) =>
-  html`<time datetime="${new Date(unix * 1000).toISOString()}" title="${ago(unix, now)}">${utc(unix).slice(0, 19)}</time>`;
+  html`<time datetime="${new Date(unix * 1000).toISOString()}" title="${ago(unix, now)}">${utc(unix).slice(0, 16)}<i class="x">${utc(unix).slice(16, 19)}</i></time>`;
 /** Its age, kept current by live.js (data-ts); the UTC time on hover. */
 export const age = (unix: number, now = Date.now() / 1000) => html`<time class="age" data-ts="${unix}" datetime="${new Date(unix * 1000).toISOString()}" title="${utc(unix)}">${ago(unix, now)}</time>`;
 /** The time of day in UTC, then its age (kept current by live.js): "18:51:03 UTC · 3 s ago"; the full date on hover. */
 export const stamp = (unix: number, now = Date.now() / 1000) =>
-  html`<span class="hms" title="${utc(unix)}">${utc(unix).slice(11)}</span> · ${age(unix, now)}`;
+  html`<span class="hms" title="${utc(unix)}">${utc(unix).slice(11)} · </span>${age(unix, now)}`;
 /** A raw integer amount, short for a glance: 46.01M, 3,091.94, 12.3457, 0.0342, <0.0001. */
 export function compact(v: bigint | string | number, decimals: number): string {
   const n = Number(BigInt(v)) / 10 ** Math.max(0, decimals);

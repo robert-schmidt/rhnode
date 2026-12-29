@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { compact, html, JS_PATH, page, units, withHead, withToken } from "./html.ts";
+import { compact, cut, html, hx, JS_PATH, page, units, withHead, withToken } from "./html.ts";
 import { explorer, route, seoHead } from "./index.ts";
 import { failState } from "./pages.ts";
 
@@ -25,6 +25,14 @@ test("compact", () => {
   assert.equal(compact(34200000000000000n, 18), "0.0342");
   assert.equal(compact(5n, 18), "<0.0001");
   assert.equal(compact(0n, 18), "0");
+});
+
+test("names from the chain are cut, and a short hash marks its middle for phones", () => {
+  assert.equal(cut("Max", 24), "Max");
+  assert.equal(cut("x".repeat(34_189), 60), "x".repeat(59) + "…");
+  assert.equal(cut("🐸".repeat(30), 5), "🐸🐸🐸🐸…"); // never half a character
+  assert.equal(hx("0x821fd8485320e5a3849748b7b9200bf60120870c").s, '0x821f<i class="x">d848</i>…<i class="x">0120</i>870c');
+  assert.equal(hx("0x1234").s, "0x1234");
 });
 
 test("every page loads the script (the search hint); the live home page keeps a no-script refresh", () => {
