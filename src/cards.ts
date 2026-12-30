@@ -270,20 +270,63 @@ async function frozen(ps: { pool: string; venue: string; hooks?: string }[]): Pr
 const notMarket = (p: { pool: string; venue: string }, s: State | undefined, still: Set<string>): NotMarket =>
   (s && noLiquidity(p.venue, stOf(p.venue, s, null)) ? "no_liquidity" : still.has(p.pool) ? "never_moves" : null);
 
+type Last = { usd: number; dec: number; cap: number };
+/** PURE. A pool whose quote is a coin without a bridge price: its side is worth no more than that coin's own pools can pay out. */
+export const clip = (m: Mid, cap: number): Mid => (m.quoteUsd == null || m.quoteUsd <= cap ? m
+  : { ...m, quoteUsd: cap, liquidityUsd: m.liquidityUsd == null ? null : (m.liquidityUsd * cap) / m.quoteUsd });
+/** PURE. A coin's price and what it can be sold for in all, from its own pools against quote assets: the deepest one's price, all of
+ *  their quote sides. 0 when nothing is left in them; null when it has none, or one could not be read (`q` null): not known isn't dead. */
+export function lastOf(ps: { q: number | null; usd: number | null }[], dec: number): Last | null {
+  if (!ps.length || ps.some((p) => p.q == null)) return null;
+  const best = ps.reduce((a, b) => (b.q! > a.q! ? b : a));
+  return best.q! > 0 && best.usd == null ? null : { usd: best.q! > 0 ? best.usd! : 0, dec, cap: ps.reduce((s, p) => s + p.q!, 0) };
+}
+const lasts = new Map<string, { at: number; v: Last }>(); // 2 min, as the answers it goes into
+/** Coins without a bridge price (under $1,000 in the hour: a tokenised stock at night), for depth only: AMZN, $26K that day and $0 in
+ *  the hour, left a $14.7K-a-week pool unvalued (2026-12-30). Each coin's 3 verified quote-asset pools with the most volume ever, at the tip. */
+async function lastUsd(up: Up, coins: string[]): Promise<Map<string, Last>> {
+  const now = Date.now(), ask = coins.filter((c) => now - (lasts.get(c)?.at ?? 0) > 120_000);
+  if (lasts.size > 20_000) lasts.clear();
+  if (ask.length) {
+    const [eu, cand, decs] = await Promise.all([eth(), rows<{ token: string; pool: string; pn: number }>(
+      `SELECT token, pool, argMaxMerge(close_usd) AS pn FROM agg_candles_1m WHERE token IN {t:Array(String)} AND quote IN {q:Array(String)}
+       GROUP BY token, pool HAVING sum(volume_usd) > 0 ORDER BY sum(volume_usd) DESC LIMIT 10 BY token SETTINGS max_threads = 2`, { t: ask, q: Object.keys(QUOTE_DECIMALS) }),
+    rows<{ token: string; decimals: number }>("SELECT token, decimals FROM serve_tokens FINAL WHERE token IN {t:Array(String)}", { t: ask })]);
+    const P = new Map((cand.length ? await rows<Tip>(`SELECT pool, toString(venue) AS venue, token0, token1, tick_spacing AS spacing, manager, hooks FROM pools FINAL
+      PREWHERE pool IN {p:Array(String)} WHERE ok = 1 AND verified = 1`, { p: [...new Set(cand.map((c) => c.pool))].slice(0, 1_700) }) : []).map((p) => [p.pool, p]));
+    const dec = new Map(decs.map((d) => [d.token, d.decimals])), by = new Map(ask.map((c) => [c, cand.filter((x) => x.token === c && P.has(x.pool)).slice(0, 3)]));
+    const ps = [...by].flatMap(([c, xs]) => xs.map((x) => { const p = P.get(x.pool)!; return { ...p, quote: p.token0 === c ? p.token1 : p.token0 }; }));
+    const [tip, still] = ps.length ? await Promise.all([tipState(up, ps), frozen(ps)]) : [new Map<string, State>(), new Set<string>()];
+    for (const [c, xs] of by) {
+      const dt = dec.get(c) ?? -1;
+      const v = dt < 0 ? null : lastOf(xs.map((x) => {
+        const p = P.get(x.pool)!, q = p.token0 === c ? p.token1 : p.token0, qUsd = q === USDG ? 1 : eu, s = tip.get(x.pool)!;
+        if (notMarket(p, s, still)) return { q: 0, usd: null };
+        const m = qUsd == null ? null : poolState(p.venue, p.token0 === c, dt, QUOTE_DECIMALS[q], qUsd, stOf(p.venue, s, Number(x.pn) / qUsd));
+        return { q: m?.quoteUsd ?? null, usd: m?.price == null ? null : m.price * qUsd! };
+      }), dt);
+      if (v) lasts.set(c, { at: now, v }); else lasts.delete(c);
+    }
+  }
+  return new Map(coins.flatMap((c) => { const l = lasts.get(c); return l ? [[c, l.v] as const] : []; }));
+}
+
 /** Depth at the tip of `token`'s pools by pool, each from its side (what a seller of it meets): the other token is the
- *  quote, in USD as a quote asset or through its bridge price; only `notMarket` when that has no price. ponytail: a few
+ *  quote, in USD as a quote asset or through its bridge price, else (`bridged`) at its own pools' price and no more than they can
+ *  pay out (lastUsd); only `notMarket` when that has no price. ponytail: a few
  *  hundred pools at most (their quotes travel in the URL), callers cap the list */
-export async function depths(up: Up, token: string, ps: Tip[]): Promise<Map<string, Partial<Mid> & { notMarket: NotMarket }>> {
-  const other = (p: Tip) => (p.token0 === token ? p.token1 : p.token0);
-  const [eu, B, [m], last, tip, still] = await Promise.all([eth(), bridgeUsd([...new Set(ps.map(other))].filter((q) => !(q in QUOTE_DECIMALS))),
+export async function depths(up: Up, token: string, ps: Tip[]): Promise<Map<string, Partial<Mid> & { notMarket: NotMarket; bridged: boolean }>> {
+  const other = (p: Tip) => (p.token0 === token ? p.token1 : p.token0), via = [...new Set(ps.map(other))].filter((q) => !(q in QUOTE_DECIMALS));
+  const priced = bridgeUsd(via), [eu, B, T, [m], last, tip, still] = await Promise.all([eth(), priced, priced.then((B) => lastUsd(up, via.filter((q) => !B.has(q)))),
     rows<{ decimals: number }>("SELECT decimals FROM serve_tokens FINAL WHERE token = {t:String}", { t: token }),
     rows<{ pool: string; pn: number }>(`SELECT pool, argMaxMerge(close_usd) AS pn FROM agg_candles_1m WHERE token = {t:String}
       AND minute >= now() - INTERVAL 14 DAY GROUP BY pool`, { t: token }),
     tipState(up, ps.map((p) => ({ ...p, quote: other(p) }))), frozen(ps)]);
   const L = new Map(last.map((r) => [r.pool, Number(r.pn)])), dt = m && m.decimals >= 0 ? m.decimals : null;
   return new Map(ps.map((p) => {
-    const q = other(p), b = B.get(q), qUsd = q === USDG ? 1 : q in QUOTE_DECIMALS ? eu : b?.usd ?? null, dq = QUOTE_DECIMALS[q] ?? b?.dec, pn = L.get(p.pool);
-    return [p.pool, { ...(qUsd == null || dq == null ? null : poolState(p.venue, p.token0 === token, dt, dq, qUsd, stOf(p.venue, tip.get(p.pool)!, pn ? pn / qUsd : null))), notMarket: notMarket(p, tip.get(p.pool), still) }];
+    const q = other(p), l = T.get(q), b = B.get(q) ?? l, qUsd = q === USDG ? 1 : q in QUOTE_DECIMALS ? eu : b?.usd ?? null, dq = QUOTE_DECIMALS[q] ?? b?.dec, pn = L.get(p.pool);
+    const s = qUsd == null || dq == null ? null : poolState(p.venue, p.token0 === token, dt, dq, qUsd, stOf(p.venue, tip.get(p.pool)!, pn && qUsd ? pn / qUsd : null));
+    return [p.pool, { ...(s && l ? clip(s, l.cap) : s), bridged: !!l && s?.quoteUsd != null, notMarket: notMarket(p, tip.get(p.pool), still) }];
   }));
 }
 

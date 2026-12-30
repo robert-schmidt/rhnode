@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { band, canFillSwaps, memoMs, noLiquidity, poolState, topTen } from "./cards.ts";
+import { band, canFillSwaps, clip, lastOf, memoMs, noLiquidity, poolState, topTen } from "./cards.ts";
 
 const near = (a: number | null | undefined, b: number, tol = 1e-9) => assert.ok(a != null && Math.abs(a - b) <= Math.abs(b) * tol, `${a} ≠ ${b}`);
 const X96 = 2n ** 96n;
@@ -75,4 +75,14 @@ test("not a market price: no liquidity at the price, or a hook that may fill the
   assert.ok(canFillSwaps("0x4ec8dc13e5e8a6dc90d55e8d438f28ff6dfe8088"), "bit 3, beforeSwapReturnsDelta");
   assert.ok(!canFillSwaps("0xe5e702641ea86f4ae6cc3cdaed2b886f976be044"), "the Pons hook only takes a cut (bit 2)");
   assert.ok(!canFillSwaps("") && !canFillSwaps(undefined) && !canFillSwaps("0x0000000000000000000000000000000000000000"));
+});
+
+test("a pool paired with a coin without a bridge price is worth at most what that coin's own pools can pay out", () => {
+  const m = { price: 1, liquidityUsd: 200, quoteUsd: 100, kind: "reserves" as const, balancesUsd: null };
+  assert.equal(clip(m, 100), m);
+  assert.deepEqual([clip(m, 10).quoteUsd, clip(m, 10).liquidityUsd], [10, 20]);
+  assert.deepEqual(lastOf([{ q: 5, usd: 9 }, { q: 5_000, usd: 2 }], 18), { usd: 2, dec: 18, cap: 5_005 });
+  assert.deepEqual(lastOf([{ q: 0, usd: null }], 18), { usd: 0, dec: 18, cap: 0 }, "nothing left: worth nothing");
+  assert.equal(lastOf([{ q: 0, usd: null }, { q: null, usd: null }], 18), null, "a pool that could not be read is not a dead one");
+  assert.equal(lastOf([], 18), null);
 });
