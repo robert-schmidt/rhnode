@@ -8,6 +8,9 @@
 // leaves ctl_trace_gaps only once all of it is stored.
 // `node src/tools/trace-fill.ts [FROM-TO …]` (default: every gap, newest first). DRY=1 stores nothing. COMPARE=1 (with
 // ranges we did trace) compares what it derives with what is stored. GAPS=n: only the n newest. RPS=4, TRACE_SRC, TRACE_CHECK (a second source, 1 block in 50).
+// Live comes first: before every 10 blocks it looks (at most every 5 s) at our node, ingest, the projector and the machine's
+// load, and waits while any of them is busy (tooBusy). That also leaves the source, a failover of ingest, alone in an outage.
+import { loadavg } from "node:os";
 import { cfg } from "../config.ts";
 import { ch, insert, rows, workload } from "../ch.ts";
 import { upstream } from "../chain/upstream.ts";
@@ -24,7 +27,7 @@ const lc = (s: string | null | undefined) => (s ?? "").toLowerCase();
 type Frame = Parameters<typeof flatten>[4] & { gasUsed?: string };
 export type Traced = { txHash: string; result?: Frame; error?: string }[];
 export type Block = { hash: string; number: string; timestamp: string; transactions: { hash: string; from: string; to: string | null; value: string; type: string }[] };
-export type Receipt = { transactionHash: string; status: string; contractAddress: string | null };
+export type Receipt = { transactionHash: string; status: string; contractAddress: string | null; logs?: { address: string; topics: string[] }[] };
 
 /** PURE. Why a trace is not of our block; null when it is. By our hash, our txs in order, and for each our sender, target,
  *  value and outcome. */
@@ -68,6 +71,37 @@ export function derive(fs: TraceRow[], curves: Set<string>): { creations: Creati
   return out;
 }
 
+const TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+/** PURE. tx hash + curve for every tx in which a curve got its own token back: a sell. From the receipts, which are at hand: the same
+ *  question to kept_transfers read up to 107M rows (5.8 s) per 100 blocks (2026-12-30). */
+export const sellsOf = (rs: Receipt[], curveOf: Map<string, string>): string[] => rs.flatMap((rc) => (rc.logs ?? []).flatMap((l) => {
+  const to = l.topics.length === 3 && l.topics[0] === TRANSFER ? "0x" + lc(l.topics[2]).slice(26) : "";
+  return to && curveOf.get(lc(l.address)) === to ? [lc(rc.transactionHash) + to] : [];
+}));
+
+/** PURE. Why live needs the machine now; null when it doesn't. Normal: node 0-2 s old, ingest 0-28 blocks behind it, projector 10-20 behind
+ *  ingest, load 3-20 (24 threads). */
+export const tooBusy = (l: { age: number; ingest: number; projector: number; load: number }, maxLoad = Number(process.env.MAX_LOAD ?? 22)): string | null =>
+  l.age > 10 ? `our node's head is ${Math.round(l.age)} s old` : l.ingest > 50 ? `ingest is ${l.ingest} blocks behind`
+    : l.projector > 200 ? `the projector is ${l.projector} blocks behind` : l.load > maxLoad ? `load ${l.load.toFixed(1)}` : null;
+let looked = 0, waited = 0;
+/** Returns once live is fine; an answer that doesn't come counts as busy. */
+export async function calm(look: () => Promise<string | null>, ms = 15_000, fresh = 5_000): Promise<void> {
+  if (Date.now() - looked < fresh) return;
+  for (let said = false; ; said = true) {
+    const why = await look().catch((e: Error) => `no answer: ${e.message}`);
+    if (!why) { looked = Date.now(); if (said) console.log(`${new Date().toISOString()} live is fine: going on`); return; }
+    if (!said) console.log(`${new Date().toISOString()} waiting: ${why}`);
+    await sleep(ms); waited += ms / 1000;
+  }
+}
+async function live(node: string): Promise<string | null> {
+  const r = await fetch(node, { method: "POST", headers: { "content-type": "application/json" }, body: '{"jsonrpc":"2.0","id":1,"method":"eth_getBlockByNumber","params":["latest",false]}', signal: AbortSignal.timeout(5_000) });
+  const b = ((await r.json()) as { result: { number: string; timestamp: string } }).result;
+  const [c] = await rows<{ t: string; p: string }>("SELECT maxIf(block, name = 'tip') AS t, maxIf(block, name = 'projector') AS p FROM ctl_cursors FINAL WHERE name IN ('tip', 'projector')");
+  return tooBusy({ age: Date.now() / 1000 - Number(b.timestamp), ingest: Number(b.number) - Number(c.t), projector: Number(c.t) - Number(c.p), load: loadavg()[0] });
+}
+
 let next = 0, wait = 0, refused = 0;
 /** One block's traces, at RPS a second over all callers; a refusal slows everybody down. */
 async function traceOf(url: string, method: string, param: string, tries = 12): Promise<Traced> {
@@ -94,7 +128,7 @@ if (import.meta.main) await workload.run("bulk/slow", async () => {
   if (!node) throw new Error("NITRO_HTTP (our own node) is required");
   const args = process.argv.slice(2).map((r) => r.split("-").map(Number) as [number, number]);
   const gaps = args.length ? args : (await rows<{ a: string; b: string }>("SELECT from_block AS a, to_block AS b FROM ctl_trace_gaps FINAL ORDER BY a DESC LIMIT {n:UInt32}", { n: Number(process.env.GAPS ?? 100_000) })).map((g) => [Number(g.a), Number(g.b)] as [number, number]);
-  const total = gaps.reduce((n, [a, b]) => n + b - a + 1, 0), curves = new Set((await rows<{ c: string }>("SELECT DISTINCT toString(curve) AS c FROM token_markets FINAL WHERE curve != ''")).map((r) => r.c));
+  const total = gaps.reduce((n, [a, b]) => n + b - a + 1, 0), curveOf = new Map((await rows<{ t: string; c: string }>("SELECT toString(token) AS t, toString(curve) AS c FROM token_markets FINAL WHERE curve != ''")).map((r) => [r.t, r.c])), curves = new Set(curveOf.values());
   // ETH/USD per hour from the trades kept forever (ev_prices holds 14 days)
   const eth = new Map((await rows<{ h: number; p: number }>("SELECT toUnixTimestamp(toStartOfHour(time)) AS h, median(usd / eth) AS p FROM kept_trades WHERE eth > 0.001 AND usd > 0 AND time >= '2026-10-31' GROUP BY h")).map((r) => [Number(r.h), Number(r.p)]));
   const ttl = Date.now() / 1000 - (Number(process.env.RAW_TTL_DAYS ?? 14) - 1) * 86_400;
@@ -103,10 +137,11 @@ if (import.meta.main) await workload.run("bulk/slow", async () => {
   for (const [from, to] of gaps) {
     let failed = 0;
     for (let lo = from; lo <= to; lo += CHUNK) {
-      const hi = Math.min(to, lo + CHUNK - 1), frames: TraceRow[] = [], D = { creations: [] as Creation[], payouts: [] as Payout[], fanouts: [] as Fanout[] };
+      const hi = Math.min(to, lo + CHUNK - 1), sells = new Set<string>(), frames: TraceRow[] = [], D = { creations: [] as Creation[], payouts: [] as Payout[], fanouts: [] as Fanout[] };
       const parts = Array.from({ length: Math.ceil((hi - lo + 1) / 10) }, (_, i) => lo + i * 10);
       for (const a of parts) {
         const b = Math.min(hi, a + 9);
+        await calm(() => live(node));
         const [bs, rs] = await Promise.all([batch<Block>(node, "eth_getBlockByNumber", a, b, (n) => ["0x" + n.toString(16), true]), batch<Receipt[]>(node, "eth_getBlockReceipts", a, b, (n) => ["0x" + n.toString(16)])]);
         await Promise.all(bs.map(async (blk, i) => {
           const n = a + i;
@@ -118,16 +153,13 @@ if (import.meta.main) await workload.run("bulk/slow", async () => {
             const u = await traceOf(CHECK, "debug_traceBlockByNumber", blk.number, 3).catch(() => null);
             if (u) { sum.second++; if (JSON.stringify(u.map((x, tx) => flatten(n, time, tx, lc(x.txHash), x.result!))) !== JSON.stringify(fs)) { failed++; console.warn(`block ${n} left out: ${new URL(CHECK).host} disagrees`); return; } }
           }
+          for (const k of sellsOf(rs[i], curveOf)) sells.add(k);
           for (const f of fs) { const d = derive(f, curves); D.creations.push(...d.creations); D.payouts.push(...d.payouts); D.fanouts.push(...d.fanouts); }
           frames.push(...fs.flat()); sum.blocks++;
         }));
       }
       frames.sort((x, y) => x.block - y.block || x.tx_index - y.tx_index || x.idx - y.idx);
       if (hi < FANOUTS_FROM) D.fanouts = [];
-      // sells: in the payout's tx a token of the curve went into it
-      const cs = [...new Set(D.payouts.map((p) => p.curve))], sells = new Set(cs.length ? (await rows<{ k: string }>(
-        `SELECT DISTINCT concat(tx_hash, \`to\`) AS k FROM kept_transfers WHERE (token, \`to\`) IN (SELECT token, curve FROM token_markets FINAL WHERE curve IN {c:Array(String)})
-         AND token IN (SELECT token FROM token_markets FINAL WHERE curve IN {c:Array(String)}) AND block BETWEEN {lo:UInt64} AND {hi:UInt64}`, { c: cs, lo, hi })).map((r) => r.k) : []);
       const payouts = D.payouts.map((p) => { const e = eth.get(p.time - (p.time % 3600)); return { ...p, asset: "eth", usd: e ? (Number(p.amount) / 1e18) * e : null, seller: sells.has(p.tx_hash + p.curve) ? 1 : 0, source: "trace" }; });
       const creations = D.creations.map(({ signer, ...c }) => ({ ...c, code_hash: "", implementation: "", checked: 0, version: 0 }));
       sum.frames += frames.length; sum.creations += creations.length; sum.payouts += payouts.length; sum.fanouts += D.fanouts.length;
@@ -154,7 +186,7 @@ if (import.meta.main) await workload.run("bulk/slow", async () => {
     }
     if (!DRY && !COMPARE && !args.length && !failed) await ch.command({ query: "DELETE FROM ctl_trace_gaps WHERE from_block = {from:UInt64} AND to_block = {to:UInt64}", query_params: { from, to } });
     const s = (Date.now() - t0) / 1000;
-    console.log(JSON.stringify({ at: new Date().toISOString(), range: `${from}-${to}`, failed, ...sum, refused, bps: +(sum.blocks / s).toFixed(2), left_h: +(((total - sum.blocks) / (sum.blocks / s)) / 3600).toFixed(1) }));
+    console.log(JSON.stringify({ at: new Date().toISOString(), range: `${from}-${to}`, failed, ...sum, refused, waited, bps: +(sum.blocks / s).toFixed(2), left_h: +(((total - sum.blocks) / (sum.blocks / s)) / 3600).toFixed(1) }));
   }
   process.exit(0);
 });

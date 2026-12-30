@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { flatten } from "../ingest/traces.ts";
-import { checkBlock, derive, type Block, type Receipt, type Traced } from "./trace-fill.ts";
+import { checkBlock, derive, type Block, type Receipt, type Traced, calm, sellsOf, tooBusy } from "./trace-fill.ts";
 import { expected } from "./crash-check.ts";
 
 const A = (n: number) => "0x" + n.toString(16).padStart(40, "0"), H = (n: number) => "0x" + n.toString(16).padStart(64, "0");
@@ -42,4 +42,21 @@ test("expected: rows per 10-block batch, as the live views count them", () => {
     ev_transfers: [{ block: 19, log_index: 1, from: A(1), to: A(2), standard: "erc20" }, { block: 20, log_index: 1, from: A(1), to: A(1), standard: "erc20" }, { block: 20, log_index: 2, from: A(1), to: A(2), standard: "erc721" }],
     ev_swaps: [], ev_relay: [] });
   assert.deepEqual([e.idx_wallet_txs.get(1), e.native_edges.get(1), e.kept_transfers.get(1), e.kept_transfers.get(2), e.kept_transfers_by_wallet.get(1), e.kept_transfers_by_wallet.get(2)], [5, 1, 1, 1, 2, 1]);
+});
+
+test("the fill waits while live is behind, and when live doesn't answer", async () => {
+  const ok = { age: 1, ingest: 20, projector: 20, load: 10 };
+  assert.equal(tooBusy(ok, 22), null);
+  for (const x of [{ age: 11 }, { ingest: 51 }, { projector: 201 }, { load: 23 }]) assert.ok(tooBusy({ ...ok, ...x }, 22));
+  const answers: (string | null | Error)[] = ["behind", new Error("down"), null];
+  let n = 0;
+  await calm(async () => { const a = answers[n++]; if (a instanceof Error) throw a; return a; }, 1, 0);
+  assert.equal(n, 3);
+});
+
+test("a curve that gets its own token back sold it", () => {
+  const T = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef", w = (n: number) => "0x" + n.toString(16).padStart(64, "0");
+  const rc = (n: number, address: string, topics: string[]): Receipt => ({ transactionHash: H(n), status: "0x1", contractAddress: null, logs: [{ address, topics }] });
+  const m = new Map([[A(20), A(30)]]);
+  assert.deepEqual(sellsOf([rc(1, A(20), [T, w(5), w(30)]), rc(2, A(20), [T, w(30), w(5)]), rc(3, A(21), [T, w(5), w(30)]), rc(4, A(20), [T, w(5), w(30), w(1)])], m), [H(1) + A(30)]);
 });
