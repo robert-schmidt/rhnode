@@ -13,9 +13,8 @@ separate, private project and is not included.
 
 No API keys, no paid providers. Everything beyond the indexer is optional and switched on by a compose profile.
 
-The pages of our block explorer are here too (`src/explorer`), reading the same index: live blocks and transactions, token
-pages with on-chain price, liquidity, holders and every pool, and decoded transactions. That API is what serves them, so this
-repo alone does not start an explorer.
+It comes with a block explorer (`src/explorer`) that reads the same index: live blocks and transactions, token pages
+with on-chain price, liquidity, holders and every pool, and decoded transactions. Start it with `docker compose up -d explorer`.
 
 | Home | Token | Transaction |
 |---|---|---|
@@ -81,7 +80,7 @@ Skip it on a metered connection or a 2 TB disk.
 | M5 `/v1` insights REST: token cards, holders, early buyers, pools and risk, launchpads, token origins, new contracts, wallet first txs, candles | ✅ separate, private, not in this repo |
 | M6 own Nitro node (`--profile node`), snapshot seeding, L1 proxy, self-heal + CI-gated deploys | ✅ synced, ~1 block behind the sequencer (measured 2026-10-31) |
 | Own Ethereum L1 node (`--profile l1`): Geth + Lighthouse (semi-supernode) answer Nitro's execution reads and blobs through l1proxy; the public endpoints stay as the failover; reachable only inside the stack | ✅ synced 2026-11-28 |
-| Explorer pages (`src/explorer`, served by the API above): blocks, txs, addresses, tokens, live home feed and charts, `/about` (what serves it, and how far it reaches). Optional access tokens, with the home page open (`EXPLORER_OPEN`) and guest passes for a site that holds an API key (`EXPLORER_PASSES`) | ✅ |
+| Explorer (`src/explorer`, compose profile `explorer`): blocks, txs, addresses, tokens, live home feed and charts, `/about` (what serves it, and how far it reaches). Optional access tokens, with the home page open (`EXPLORER_OPEN`) and guest passes for a site that holds an API key (`EXPLORER_PASSES`) | ✅ |
 | Nightly partial backups with rotation and a checked restore (`ops/backup.sh`, `ops/restore.sh`) | ✅ |
 
 Design and reasoning: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
@@ -106,6 +105,12 @@ Query it:
 ```sh
 docker compose exec clickhouse clickhouse-client -u rhnode --password "$(grep ^CLICKHOUSE_PASSWORD .env | cut -d= -f2)" -d rhnode \
   -q "SELECT token, holder_count, symbol FROM serve_tokens FINAL ORDER BY holder_count DESC LIMIT 10"
+```
+
+The explorer, over the same data, on http://127.0.0.1:8090 (`EXPLORER_PORT`):
+
+```sh
+docker compose up -d explorer      # to have it start with the rest, add `explorer` to COMPOSE_PROFILES in .env
 ```
 
 On the first start `projector` and `promoter` restart for a few seconds, until ingest has created the tables. The first rows are
@@ -211,8 +216,8 @@ since each was last good), so whatever serves your health check can alert when i
 
 ## Serving it
 
-The API service (Ethereum JSON-RPC, WebSocket subscriptions, Etherscan/Blockscout-compatible REST, and the explorer) is a
-separate, private project and is not part of this repo. The node and the indexer work without it: query ClickHouse directly
+The API service (Ethereum JSON-RPC, WebSocket subscriptions, Etherscan/Blockscout-compatible REST) is a
+separate, private project and is not part of this repo. Everything here works without it: query ClickHouse directly
 (`127.0.0.1:8123`), and with your own node use its RPC (`127.0.0.1:8547`).
 
 To serve something of your own, read ClickHouse, Redis (the live block stream) and the node. On one box, join the compose
@@ -296,7 +301,7 @@ src/ingest/     tip follower + backfill, keep rules, reorg rollback
 src/projector/  pools, balances/holders, prices + candles, trades
 src/promoter/   the history pass, on-demand history of tokens older than go-live, watched wallets
 src/discovery.ts launchpads from the chain: creations, token origins, markets, curve payouts
-src/explorer/   the block explorer's pages (served by the API service)
+src/explorer/   the block explorer (compose profile `explorer`)
 src/l1proxy.ts  Nitro's L1 reads: our own L1 node first while it is at the head, then the public ones; no keyed URL in Nitro's logs
 nitro/          the chain's official config files, snapshot.sh
 ops/            deploy.sh (CI-gated releases), heal.sh (self-healing), backup.sh + restore.sh, systemd units

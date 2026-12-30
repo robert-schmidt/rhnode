@@ -75,6 +75,21 @@ services:
     depends_on:
       clickhouse: { condition: service_healthy }
 
+  # The block explorer's pages, on this machine only (`docker compose up -d explorer`). Nothing else needs it.
+  explorer:
+    profiles: ["explorer"]
+    build: .
+    restart: unless-stopped
+    cpu_shares: 256
+    command: ["node", "src/explorer/main.ts"]
+    env_file: .env
+    environment:
+      CLICKHOUSE_URL: http://clickhouse:8123
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+    ports: ["127.0.0.1:${EXPLORER_PORT:-8090}:8080"]
+    depends_on:
+      clickhouse: { condition: service_healthy }
+
   # Our own Robinhood Chain full node (`docker compose --profile node up -d`). Flags verified against
   # nitro-node v3.12.2 `--help` (2026-10-29); seed it with nitro/snapshot.sh first (otherwise it syncs from genesis
   # for weeks). Memory: capped so the box's other services win (oom_score_adj kills Nitro first). Sized for a 16 GB
