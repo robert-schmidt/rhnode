@@ -355,7 +355,7 @@ and "proper box" is configuration:
 |---|---|---|
 | `UPSTREAM_HTTP` / `UPSTREAM_WS` | free endpoint lists with rotation + backoff (official RPC; dRPC → PublicNode WS) | our Nitro node on localhost |
 | `INGEST_SCOPE` | `watched`: WS log filters for watchlists + launchpads/factories + Relay routers + tracked pools; `eth_getLogs` backfill by **token address** (the official RPC does 10M-block address-filtered spans) | `all`: every block, tx, log, receipt |
-| `TRACES` | `off` ("who acted" falls back to signer/userOp; unknown otherwise) | `tip` (callTracer per block on `NITRO_HTTP`, into `raw_traces` for RAW_TTL_DAYS; gaps in `ctl_trace_gaps`) |
+| `TRACES` | `off` ("who acted" falls back to signer/userOp; unknown otherwise) | `tip` (callTracer per block on `NITRO_HTTP`, into `raw_traces` for RAW_TTL_DAYS; gaps in `ctl_trace_gaps`, filled later from a free archive node by `src/tools/trace-fill.ts`) |
 | `RAW_TTL_DAYS` | 3 (only watched-scope rows exist anyway) | 14 |
 | ClickHouse | single native install, `max_server_memory_usage` ≈ 3 GB, small mark/uncompressed caches | sized to the box |
 | Redis | the existing server's Redis, own DB index + `rh:` prefix | own instance |
