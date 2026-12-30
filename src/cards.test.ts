@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { band, canFillSwaps, clip, lastOf, memoMs, noLiquidity, poolState, topTen } from "./cards.ts";
+import { band, canFillSwaps, clip, lastOf, memoMs, noLiquidity, poolState, sameLayout, topTen } from "./cards.ts";
 
 const near = (a: number | null | undefined, b: number, tol = 1e-9) => assert.ok(a != null && Math.abs(a - b) <= Math.abs(b) * tol, `${a} ≠ ${b}`);
 const X96 = 2n ** 96n;
@@ -85,4 +85,12 @@ test("a pool paired with a coin without a bridge price is worth at most what tha
   assert.deepEqual(lastOf([{ q: 0, usd: null }], 18), { usd: 0, dec: 18, cap: 0 }, "nothing left: worth nothing");
   assert.equal(lastOf([{ q: 0, usd: null }, { q: null, usd: null }], 18), null, "a pool that could not be read is not a dead one");
   assert.equal(lastOf([], 18), null);
+});
+
+test("a position moved since the ticks were read is noticed, and never counts below zero", () => {
+  const net = new Map([[-10, 5n], [10, -5n], [-100, 7n], [100, -7n]]), c = { tick: 0, L: 12n, net };
+  assert.ok(sameLayout(c, 0, 12n) && sameLayout(c, 50, 7n) && sameLayout(c, -50, 7n) && sameLayout(c, 10, 7n) && sameLayout(c, -10, 12n) && sameLayout(c, 150, 0n));
+  assert.ok(!sameLayout(c, 0, 7n) && !sameLayout(c, 50, 12n));
+  const [a0, a1] = band(2n ** 96n, 0, 10n ** 6n, new Map([[-10, 10n ** 9n], [10, -(10n ** 9n)]]), -1000, 1000); // 1e9 left since
+  assert.ok(a0 > 0 && a1 > 0);
 });

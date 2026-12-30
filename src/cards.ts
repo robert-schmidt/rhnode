@@ -145,21 +145,29 @@ export function poolState(venue: string, tokenIs0: boolean, dt: number | null, d
     balancesUsd: venue === "v3" && s.b0 != null && s.b1 != null ? value(Number(s.b0), Number(s.b1)) : null };
 }
 
+/** PURE. Is the active liquidity what a pool's remembered ticks say it is at this tick? No: a position came or went since. */
+export function sameLayout(c: { tick: number; L: bigint; net: Map<number, bigint> }, tick: number, L: bigint): boolean {
+  let l = c.L;
+  for (const [t, n] of c.net) { if (t > c.tick && t <= tick) l += n; else if (t <= c.tick && t > tick) l -= n; }
+  return l === L;
+}
+
 /** PURE. Raw token0/token1 amounts the liquidity of a v3/v4 pool holds between ticks lo and hi: from the current price,
  *  up across the initialized ticks above (liquidityNet added) in token0, down across those at or below (subtracted) in token1. */
 export function band(sqrtX96: bigint, tick: number, L: bigint, net: Map<number, bigint>, lo: number, hi: number): [number, number] {
   const sq = (t: number) => 1.0001 ** (t / 2), sp = Number(sqrtX96) / 2 ** 96, ts = [...net.keys()].sort((a, b) => a - b);
   let a0 = 0, a1 = 0, l = L, p = sp;
-  for (const t of [...ts.filter((t) => t > tick && t < hi), hi]) { const q = sq(t); if (q > p) a0 += Number(l) * (1 / p - 1 / q); p = q; l += net.get(t) ?? 0n; }
+  const pos = (x: bigint) => (x > 0n ? x : 0n); // price, liquidity and ticks are read a moment apart: a position moved in between must not count below 0
+  for (const t of [...ts.filter((t) => t > tick && t < hi), hi]) { const q = sq(t); if (q > p) a0 += Number(l) * (1 / p - 1 / q); p = q; l = pos(l + (net.get(t) ?? 0n)); }
   l = L; p = sp;
-  for (const t of [...ts.filter((t) => t <= tick && t > lo).reverse(), lo]) { const q = sq(t); if (q < p) a1 += Number(l) * (p - q); p = q; l -= net.get(t) ?? 0n; }
+  for (const t of [...ts.filter((t) => t <= tick && t > lo).reverse(), lo]) { const q = sq(t); if (q < p) a1 += Number(l) * (p - q); p = q; l = pos(l - (net.get(t) ?? 0n)); }
   return [a0, a1];
 }
 
 const WINDOWS = [["24", "INTERVAL 1 DAY"], ["6", "INTERVAL 6 HOUR"], ["1", "INTERVAL 1 HOUR"]] as const;
 
 // pool → its initialized ticks' liquidityNet over [lo, hi] as read at `at` around `tick` (see build)
-const ticks = new Map<string, { at: number; tick: number; lo: number; hi: number; net: Map<number, bigint> }>();
+const ticks = new Map<string, { at: number; tick: number; L: bigint; lo: number; hi: number; net: Map<number, bigint> }>();
 
 /** multicall in chunks, so a batch of cards stays under the node's eth_call gas cap */
 const mc = (up: Up, cs: Call[]) => Promise.all(Array.from({ length: Math.ceil(cs.length / 500) }, (_, i) => cs.slice(i * 500, i * 500 + 500))
@@ -204,10 +212,13 @@ async function tipState(up: Up, ps: (Tip & { quote: string })[]): Promise<Map<st
 
   // v3/v4: the tick bitmap words around the price, then the liquidityNet of every initialized tick found in the band.
   // Positions change far less often than the price, so a pool's ticks are reused for 2 minutes (or until its tick moves
-  // a tenth of the band); price, tick and active liquidity are read fresh every time. A cold batch of 120 tokens took
+  // a tenth of the band, or its active liquidity no longer fits them: a position moved in PONS's pools within the 2 minutes
+  // read as -$103,038, 2026-12-30; at most every 10 s, some hooks move theirs with every swap); price, tick and active
+  // liquidity are read fresh every time. A cold batch of 120 tokens took
   // 84 eth_calls of ~320K calldata words (a spacing-1 pool needs 721 bitmap words), 4.3 s on a busy node (2026-10-31).
   const now = Date.now(), live = ps.filter((p, i) => ps.findIndex((x) => x.pool === p.pool) === i && p.venue !== "v2" && p.spacing > 0 && at(p.pool, 0) && at(p.pool, 1) != null);
-  const fresh = (p: Tip) => { const c = ticks.get(p.pool); return c && now - c.at < 120_000 && Math.abs(Number(at(p.pool, 0)![1]) - c.tick) < BAND / 10 ? c : null; };
+  const fresh = (p: Tip) => { const c = ticks.get(p.pool); const tick = Number(at(p.pool, 0)![1]);
+    return c && now - c.at < 120_000 && Math.abs(tick - c.tick) < BAND / 10 && (now - c.at < 10_000 || sameLayout(c, tick, at(p.pool, 1)!)) ? c : null; };
   const walks = live.filter((p) => !fresh(p)).map((p) => {
     const tick = Number(at(p.pool, 0)![1]), lo = Math.max(-MAX_TICK, tick - BAND), hi = Math.min(MAX_TICK, tick + BAND);
     const word = (t: number) => Math.floor(t / p.spacing) >> 8, words: number[] = [];
@@ -231,7 +242,7 @@ async function tipState(up: Up, ps: (Tip & { quote: string })[]): Promise<Map<st
   k = 0;
   for (const wk of walks) {
     for (const t of wk.ticks) { const r = tls[k++] as readonly bigint[] | null; if (r == null) wk.ok = false; else wk.net.set(t, r[1]); }
-    if (wk.ok) ticks.set(wk.p.pool, { at: now, tick: wk.tick, lo: wk.lo, hi: wk.hi, net: wk.net });
+    if (wk.ok) ticks.set(wk.p.pool, { at: now, tick: wk.tick, L: at(wk.p.pool, 1)!, lo: wk.lo, hi: wk.hi, net: wk.net });
   }
   if (ticks.size > 20_000) ticks.clear();
   const bands = new Map<string, [number, number]>();
@@ -287,14 +298,16 @@ const markets = new Map<string, { at: number; m: Market }>(); // which pools: 2 
  *  quote asset with the most volume ever (with 3, a coin with 90 pools was held to $273K where $318K was right). Not the bridge price: that
  *  needs $1,000 in the hour, which a tokenised stock lacks at night (AMZN, 2026-12-30), a coin whose pools were emptied keeps it until the
  *  hour is over (10 of 81 bridge coins that morning), and a thin one counts in full (a META pool against a meme: $211,500, where the meme's
- *  pools can pay $10,213). ponytail: a way out through a third coin isn't counted. */
-async function lastUsd(up: Up, coins: string[]): Promise<Map<string, Last>> {
+ *  pools can pay $10,213). `deep`: also through one more coin, its 5 busiest pools against others than `not`, each worth what that coin
+ *  can pay out in turn (a meme whose market is a tokenised stock). `not` is the token whose depth is asked: back into it is no way out.
+ *  ponytail: one more coin, not two. */
+async function lastUsd(up: Up, coins: string[], not = "", deep = true): Promise<Map<string, Last>> {
   const now = Date.now(), ask = coins.filter((c) => now - (markets.get(c)?.at ?? 0) > 120_000);
   if (markets.size > 20_000) markets.clear();
   if (ask.length) {
-    const [cand, decs] = await Promise.all([rows<{ token: string; pool: string; pn: number }>(
-      `SELECT token, pool, argMaxMerge(close_usd) AS pn FROM agg_candles_1m WHERE token IN {t:Array(String)} AND quote IN {q:Array(String)}
-       GROUP BY token, pool HAVING sum(volume_usd) > 0 ORDER BY sum(volume_usd) DESC LIMIT 10 BY token SETTINGS max_threads = 2`, { t: ask, q: Object.keys(QUOTE_DECIMALS) }),
+    const [cand, decs] = await Promise.all([rows<{ token: string; pool: string; pn: number; n: number }>(
+      `SELECT token, pool, argMaxMerge(close_usd) AS pn, any(quote) IN {q:Array(String)} AS own, row_number() OVER (PARTITION BY token, own ORDER BY sum(volume_usd) DESC) AS n
+       FROM agg_candles_1m WHERE token IN {t:Array(String)} GROUP BY token, pool HAVING sum(volume_usd) > 0 QUALIFY n <= if(own, 10, 5) ORDER BY own DESC, n SETTINGS max_threads = 2`, { t: ask, q: Object.keys(QUOTE_DECIMALS) }),
     rows<{ token: string; decimals: number }>("SELECT token, decimals FROM serve_tokens FINAL WHERE token IN {t:Array(String)}", { t: ask })]);
     const P = new Map((cand.length ? await rows<Tip>(`SELECT pool, toString(venue) AS venue, token0, token1, tick_spacing AS spacing, manager, hooks FROM pools FINAL
       PREWHERE pool IN {p:Array(String)} WHERE ok = 1 AND verified = 1`, { p: [...new Set(cand.map((c) => c.pool))].slice(0, 1_700) }) : []).map((p) => [p.pool, p]));
@@ -302,16 +315,17 @@ async function lastUsd(up: Up, coins: string[]): Promise<Map<string, Last>> {
     for (const c of ask) markets.set(c, { at: now, m: { dec: dec.get(c) ?? -1, ps: cand.filter((x) => x.token === c && P.has(x.pool)).map((x) => {
       const p = P.get(x.pool)!; return { ...p, quote: p.token0 === c ? p.token1 : p.token0, pn: Number(x.pn) }; }) } });
   }
-  const M = coins.flatMap((c) => { const m = markets.get(c)?.m; return m && m.dec >= 0 && m.ps.length ? [[c, m] as const] : []; }), ps = M.flatMap(([, m]) => m.ps);
+  const M = coins.flatMap((c) => { const m = markets.get(c)?.m, ps = m?.ps.filter((p) => p.quote in QUOTE_DECIMALS || (deep && p.quote !== not)) ?? []; return m && m.dec >= 0 && ps.length ? [[c, m.dec, ps] as const] : []; });
+  const ps = M.flatMap(([, , x]) => x), via = [...new Set(ps.map((p) => p.quote))].filter((q) => !(q in QUOTE_DECIMALS));
   if (!ps.length) return new Map();
-  const [eu, tip, still] = await Promise.all([eth(), tipState(up, ps), frozen(ps)]);
-  return new Map(M.flatMap(([c, m]) => {
-    const v = lastOf(m.ps.map((p) => {
-      const qUsd = p.quote === USDG ? 1 : eu, s = tip.get(p.pool)!;
-      if (notMarket(p, s, still)) return { q: 0, usd: null };
-      const x = qUsd == null ? null : poolState(p.venue, p.token0 === c, m.dec, QUOTE_DECIMALS[p.quote], qUsd, stOf(p.venue, s, p.pn / qUsd));
-      return { q: x?.quoteUsd ?? null, usd: x?.price == null ? null : x.price * qUsd! };
-    }), m.dec);
+  const [eu, tip, still, T] = await Promise.all([eth(), tipState(up, ps), frozen(ps), via.length ? lastUsd(up, via, not, false) : new Map<string, Last>()]);
+  return new Map(M.flatMap(([c, dec, ps]) => {
+    const v = lastOf(ps.flatMap((p) => {
+      const l = T.get(p.quote), own = p.quote in QUOTE_DECIMALS, qUsd = own ? (p.quote === USDG ? 1 : eu) : l?.usd, s = tip.get(p.pool)!;
+      if (notMarket(p, s, still)) return own ? [{ q: 0, usd: null }] : [];
+      const x = qUsd == null ? null : poolState(p.venue, p.token0 === c, dec, QUOTE_DECIMALS[p.quote] ?? l!.dec, qUsd, stOf(p.venue, s, qUsd ? p.pn / qUsd : null)), y = x && l ? clip(x, l.cap) : x;
+      return own || y?.quoteUsd != null ? [{ q: y?.quoteUsd ?? null, usd: y?.price == null ? null : y.price * qUsd! }] : []; // a third coin of unknown worth adds nothing
+    }), dec);
     return v ? [[c, v] as const] : [];
   }));
 }
@@ -321,7 +335,7 @@ async function lastUsd(up: Up, coins: string[]): Promise<Map<string, Last>> {
  *  hundred pools at most (their quotes travel in the URL), callers cap the list */
 export async function depths(up: Up, token: string, ps: Tip[]): Promise<Map<string, Partial<Mid> & { notMarket: NotMarket; bridged: boolean }>> {
   const other = (p: Tip) => (p.token0 === token ? p.token1 : p.token0), via = [...new Set(ps.map(other))].filter((q) => !(q in QUOTE_DECIMALS));
-  const [eu, T, [m], last, tip, still] = await Promise.all([eth(), lastUsd(up, via),
+  const [eu, T, [m], last, tip, still] = await Promise.all([eth(), lastUsd(up, via, token),
     rows<{ decimals: number }>("SELECT decimals FROM serve_tokens FINAL WHERE token = {t:String}", { t: token }),
     rows<{ pool: string; pn: number }>(`SELECT pool, argMaxMerge(close_usd) AS pn FROM agg_candles_1m WHERE token = {t:String}
       AND minute >= now() - INTERVAL 14 DAY GROUP BY pool`, { t: token }),
