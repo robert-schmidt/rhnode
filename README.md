@@ -4,14 +4,18 @@ Run your own **Robinhood Chain** (chain id 4663, an Arbitrum Orbit L2) **node an
 node (and, if you want, the **Ethereum L1 node** it reads: Geth + Lighthouse), ClickHouse and a TypeScript ingest in one
 `docker compose` stack. It follows the chain tip (from your node, or free
 public RPC endpoints without one), decodes everything into ClickHouse, and derives the facts trading apps usually buy from
-Alchemy or Blockscout: exact token balances and holders, every ERC-20 transfer back to genesis, pools, a price for every
-swap, 1-minute candles, and per-wallet trades with PnL inputs. It backs an Ethereum JSON-RPC, WebSocket and
-Etherscan/Blockscout-compatible API.
+Alchemy or Blockscout: exact token balances and holders, every ERC-20 transfer (back to genesis with your own node), pools, a
+price for every swap, 1-minute candles, and per-wallet trades with PnL inputs.
+
+**What you get is the data and the node, not a hosted API.** You query ClickHouse directly, and with your own node you have
+its JSON-RPC. The Ethereum JSON-RPC, WebSocket and Etherscan/Blockscout-compatible API we run on top of this stack is a
+separate, private project and is not included.
 
 No API keys, no paid providers. Everything beyond the indexer is optional and switched on by a compose profile.
 
-It comes with a block explorer (`src/explorer`) that reads the same index: live blocks and transactions, token pages
-with on-chain price, liquidity, holders and every pool, and decoded transactions.
+The pages of our block explorer are here too (`src/explorer`), reading the same index: live blocks and transactions, token
+pages with on-chain price, liquidity, holders and every pool, and decoded transactions. That API is what serves them, so this
+repo alone does not start an explorer.
 
 | Home | Token | Transaction |
 |---|---|---|
@@ -33,7 +37,7 @@ add the next when you want what it gives.
 | First start | minutes | ~1 TB snapshot download, then ~17 h to catch up 5 days | ~11 h sync |
 
 **1. Indexer only.** Follows the tip through the public endpoints and builds the index from the block you start at:
-balances and holders, transfers, pools, prices, candles, trades. A token older than that is fetched on first request.
+balances and holders, transfers, pools, prices, candles, trades. A token older than that is fetched when you ask for it (see [Run it](#run-it)).
 What you don't get: call traces, history before your start block for everything else, and unlimited RPC (the public
 endpoints are rate-limited and shared with ingest). Measured 2026-10-29: ~3 GB of RAM in use, a fraction of one core
 for ingest; ClickHouse is capped by `CH_MEM` (6 GB by default). The tables kept forever grew 2.8 GiB a day (2026-10-30).
@@ -41,8 +45,7 @@ for ingest; ClickHouse is capped by `CH_MEM` (6 GB by default). The tables kept 
 **2. Your own node.** What this repo is for. Reads become local and unlimited (ingest made 57,115 calls to the node and
 none to a public endpoint in the hour after a restart, 2026-11-28), about one block behind the sequencer. Only with it:
 tip traces (every call frame of every tx, internal ETH included), the history pass (the whole chain back to its first
-block, decoded once: every token's transfers and holders, every wallet's txs), stream replay, and an RPC of your own
-to serve. It still needs Robinhood's sequencer feed for new blocks and their RPC to forward transactions: those two
+block, decoded once: every token's transfers and holders, every wallet's txs), and an RPC of your own. It still needs Robinhood's sequencer feed for new blocks and their RPC to forward transactions: those two
 cannot be self-hosted. Boxes it ran on:
 
 | Box | What ran | How it went |
@@ -68,17 +71,17 @@ Skip it on a metered connection or a 2 TB disk.
 | M0 scaffold: compose (ClickHouse + Redis), config profiles, migrations | ✅ |
 | M1 tip ingest of every block → `raw_*` + decoded `ev_*` (transfers, swaps, pools, launches, Relay fills), keep bits, reorg rollback | ✅ |
 | M2 projector: balances/holders (`agg_balances`, `serve_tokens`), pool identities, prices (two-hop through WETH/stables) + 1m candles, wallet trades | ✅ |
-| Token promotion: a token older than go-live gets its whole history once, on first request (`src/promoter`) | ✅ |
-| Tip traces: every call frame of every tx, taken at the tip on your own node (`TRACES=tip`), kept 14 days for the stream and tx trace lookups | ✅ |
+| Token promotion: a token older than go-live gets its whole history once, when it is asked for (`src/promoter`) | ✅ |
+| Tip traces: every call frame of every tx, taken at the tip on your own node (`TRACES=tip`), kept 14 days (`raw_traces`) | ✅ |
 | History pass: every block from go-live back to genesis on your own node, read once and decoded by the ingest decoder (`HISTORY=1`); kept forever: ERC-20 transfers and balances, swaps, launches, pools, Relay fills, every wallet's txs and ETH transfers | ✅ reached genesis 2026-11-05 |
 | Launchpad discovery from the chain (no list): contract creations, each token's first minter, curve and graduation pool, ETH and quote tokens paid out of curves | ✅ |
 | Prices, 1m candles and wallet trades before go-live, derived from what the history pass keeps (no further node reads) | partly: 1-minute candles back to 2026-09-01 (checked 2026-11-28); older ones not derived yet |
-| M3 API: `/rpc`, `/ws`, Blockscout-compatible `/api`, API keys (a separate service since 2026-10-30) | ✅ |
-| M4 `/v1/stream` with resume (`resume_from`, replayed from the node), watchlists of wallets and tokens | ✅ (in the API service) |
-| M5 `/v1` insights REST: token cards, holders, early buyers, pools and risk, launchpads, token origins, new contracts, wallet first txs, candles | ✅ (in the API service) |
+| M3 API: `/rpc`, `/ws`, Blockscout-compatible `/api`, API keys | ✅ separate, private, not in this repo |
+| M4 `/v1/stream` with resume (`resume_from`, replayed from the node), watchlists of wallets and tokens | ✅ separate, private, not in this repo |
+| M5 `/v1` insights REST: token cards, holders, early buyers, pools and risk, launchpads, token origins, new contracts, wallet first txs, candles | ✅ separate, private, not in this repo |
 | M6 own Nitro node (`--profile node`), snapshot seeding, L1 proxy, self-heal + CI-gated deploys | ✅ synced, ~1 block behind the sequencer (measured 2026-10-31) |
 | Own Ethereum L1 node (`--profile l1`): Geth + Lighthouse (semi-supernode) answer Nitro's execution reads and blobs through l1proxy; the public endpoints stay as the failover; reachable only inside the stack | ✅ synced 2026-11-28 |
-| Explorer (`src/explorer`): blocks, txs, addresses, tokens, live home feed and charts, `/about` (what serves it, and how far it reaches). Optional access tokens, with the home page open (`EXPLORER_OPEN`) and guest passes for a site that holds an API key (`EXPLORER_PASSES`) | ✅ |
+| Explorer pages (`src/explorer`, served by the API above): blocks, txs, addresses, tokens, live home feed and charts, `/about` (what serves it, and how far it reaches). Optional access tokens, with the home page open (`EXPLORER_OPEN`) and guest passes for a site that holds an API key (`EXPLORER_PASSES`) | ✅ |
 | Nightly partial backups with rotation and a checked restore (`ops/backup.sh`, `ops/restore.sh`) | ✅ |
 
 Design and reasoning: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
@@ -105,18 +108,30 @@ docker compose exec clickhouse clickhouse-client -u rhnode --password "$(grep ^C
   -q "SELECT token, holder_count, symbol FROM serve_tokens FINAL ORDER BY holder_count DESC LIMIT 10"
 ```
 
+On the first start `projector` and `promoter` restart for a few seconds, until ingest has created the tables. The first rows are
+there within a minute (checked on an empty machine, 2026-12-30).
+
 Stop with `docker compose stop`. `docker compose down -v` deletes the data.
 
 Data starts at the block you start indexing ("go-live"); there is no genesis backfill. A token minted before then is
-**promoted** the first time someone asks for its holders or transfers: rhnode fetches that token's earlier Transfer history
-once (a few address-filtered `eth_getLogs` calls, usually under a minute), keeps it forever, and answers exactly from then on.
+**promoted** when it is asked for: rhnode fetches that token's earlier Transfer history once (address-filtered `eth_getLogs`
+calls; 253,755 transfers took 76 s over the public endpoints, 2026-12-30), keeps it forever, and its balances and holders are exact
+from then on. Our API asks by itself; without it, queue the token (its address in lower case) and watch `status` turn to `done`:
+
+```sql
+INSERT INTO ctl_promotions (token, status, transfers, note, version) VALUES ('0x…', 'queued', 0, '', toUnixTimestamp64Milli(now64()));
+SELECT status, transfers, note FROM ctl_promotions FINAL WHERE token = '0x…';
+```
+
 Tokens with more than `PROMOTE_MAX_TRANSFERS` (500,000) earlier transfers stay refused.
 With your own node, the history pass (next section, step 4) reads everything before go-live once, and this limit is gone.
 
 ## Run your own Nitro node (optional)
 
-Without a node, `/rpc` proxies free public endpoints (rate-limited, shared with ingest). With one, the reads are local
-and unlimited. It's the official `offchainlabs/nitro-node` image, already defined in `compose.yaml` under the `node` profile.
+Without a node, everything is read from free public endpoints, which are rate-limited. With one, the reads are local and
+unlimited, and you have an RPC of your own: HTTP on `127.0.0.1:8547`, WebSocket on `:8548` (this machine only, unless you
+set `NODE_BIND`). It is a full node, not an archive: `eth_call` and traces reach `NITRO_DIFF_LAYERS` blocks back (128 by
+default), `eth_getLogs` ~11 days (`NITRO_LOG_INDEX`). It's the official `offchainlabs/nitro-node` image, already defined in `compose.yaml` under the `node` profile.
 
 **Needs:** an NVMe with ~1.2 TB for the node to start (the snapshot unpacks to ~1.03 TB and grows ~7.5 GB a day; ours
 is 0.9 TB after the watchtower pruned it, 2026-11-28). While seeding, the downloaded parts (~1.1 TB) and the unpacked
@@ -143,7 +158,7 @@ sudo sh nitro/snapshot.sh "$VOL/robinhood" /path/with/1.1TB/free
 echo COMPOSE_PROFILES=node >> .env      # optional: L1_HTTP=url|rps,…  NITRO_MEM=12g  NITRO_DB_CACHE=2048
 docker compose up -d
 docker compose logs -f nitro | grep 'created block'   # l2Block counts up to the chain's head
-# 3. Once synced, send /rpc and ingest to it, with the public endpoints as fallback:
+# 3. Once synced, point the stack at it, with the public endpoints as fallback:
 #    UPSTREAM_HTTP=http://nitro:8547|500,https://rpc.mainnet.chain.robinhood.com|10
 # 4. Optional, each on its own line in .env, then `docker compose up -d` (Nitro restarts once for its two):
 #    TRACES=tip  NITRO_DIFF_LAYERS=1200   every call frame of every block, traced at the tip, kept RAW_TTL_DAYS
@@ -196,18 +211,19 @@ since each was last good), so whatever serves your health check can alert when i
 
 ## Serving it
 
-The API (Ethereum JSON-RPC, WebSocket subscriptions, Etherscan/Blockscout-compatible REST) is a separate service that
-reads this stack's ClickHouse, Redis (the live block stream) and node. On one box it reaches them on the compose
-network. On a second box (e.g. a public edge server on the same LAN), set `NODE_BIND=0.0.0.0` and `API_HOST=<its IP>`
-here: ClickHouse `:8123`, Redis `:6379` and Nitro `:8547`/`:8548` are then published, and `ops/firewall.sh` (run at boot by
+The API service (Ethereum JSON-RPC, WebSocket subscriptions, Etherscan/Blockscout-compatible REST, and the explorer) is a
+separate, private project and is not part of this repo. The node and the indexer work without it: query ClickHouse directly
+(`127.0.0.1:8123`), and with your own node use its RPC (`127.0.0.1:8547`).
+
+To serve something of your own, read ClickHouse, Redis (the live block stream) and the node. On one box, join the compose
+network. From a second box (e.g. a public edge server on the same LAN), set `NODE_BIND=0.0.0.0` and `API_HOST=<its IP>` here:
+ClickHouse `:8123`, Redis `:6379` and Nitro `:8547`/`:8548` are then published, and `ops/firewall.sh` (run at boot by
 `ops/rhnode-firewall.service`) admits only `API_HOST` to them on the LAN interface.
 `ops/harden.sh` locks the box down around that: SSH keys only for one user, root locked, ufw letting in only SSH from
 the LAN, fail2ban, and the firewall unit installed.
 
-Looking for the API repo? [Get in touch](https://github.com/robert-schmidt/rhnode/issues) and I'll share it with you if you're worthy.
-
-Exactness for API consumers: `serve_tokens.complete`, the raw window (`raw_blocks` from go-live), and the history floor
-(`ctl_cursors` `walk`, the history pass's floor, or go-live before it starts) say what can be answered exactly; anything older is "unknown".
+To tell whether an answer is exact, look at `serve_tokens.complete`, the raw window (`raw_blocks` from go-live) and the history
+floor (`ctl_cursors` `walk`, the history pass's floor, or go-live before it starts); treat anything older as "unknown".
 
 ### Linux
 
@@ -280,7 +296,7 @@ src/ingest/     tip follower + backfill, keep rules, reorg rollback
 src/projector/  pools, balances/holders, prices + candles, trades
 src/promoter/   the history pass, on-demand history of tokens older than go-live, watched wallets
 src/discovery.ts launchpads from the chain: creations, token origins, markets, curve payouts
-src/explorer/   the block explorer pages
+src/explorer/   the block explorer's pages (served by the API service)
 src/l1proxy.ts  Nitro's L1 reads: our own L1 node first while it is at the head, then the public ones; no keyed URL in Nitro's logs
 nitro/          the chain's official config files, snapshot.sh
 ops/            deploy.sh (CI-gated releases), heal.sh (self-healing), backup.sh + restore.sh, systemd units
@@ -292,10 +308,10 @@ What the stack runs (all pinned in `compose.yaml` / `package.json`):
 | Piece | Version | Role |
 |---|---|---|
 | ClickHouse | `clickhouse/clickhouse-server:26.3` | the store |
-| Redis | `redis:7.4-alpine` | block fan-out to `/ws` |
-| Node.js | `node:26-slim` (runs `.ts` directly) | ingest, projector, promoter, api, l1proxy |
+| Redis | `redis:7.4-alpine` | the live block stream (pub/sub) |
+| Node.js | `node:26-slim` (runs `.ts` directly) | ingest, projector, promoter, l1proxy |
 | Nitro (profile `node`) | `offchainlabs/nitro-node:v3.12.2-5f02f3f` | own Robinhood Chain node |
-| Geth (profile `l1`) | `ethereum/client-go:v1.17.10` | own Ethereum execution node (history from the rollup's deployment block) |
+| Geth (profile `l1`) | `ethereum/client-go:v1.17.11` | own Ethereum execution node (history from the rollup's deployment block) |
 | Lighthouse (profile `l1`) | `sigp/lighthouse:v8.3.3` | own Ethereum beacon node, semi-supernode (serves blobs) |
 | npm | `@clickhouse/client`, `viem`, `redis`, `ws` | |
 

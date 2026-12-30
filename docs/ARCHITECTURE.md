@@ -1,5 +1,8 @@
 # rhnode architecture
 
+> This is the design of the whole system. The API it describes (§6, `/rpc`, `/ws`, `/api`, `/v1`) is a separate, private project and is
+> not in this repo; the node, the indexer and the explorer's pages are.
+
 A self-hosted Robinhood Chain (chain id 4663) node, indexer and API. Apps that read the chain
 (trading bots, dashboards, wallets) can move ALL of their chain reads here: the Alchemy-style calls
 (JSON-RPC + WebSocket) and the Blockscout-style calls (holders, token info, transfer history). Written 2026-10-29. Treat the numbers as

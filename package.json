@@ -2,7 +2,7 @@
   "name": "rhnode",
   "private": true,
   "type": "module",
-  "description": "Robinhood Chain (4663) node, indexer and API.",
+  "description": "Robinhood Chain (4663) node and indexer.",
   "engines": {
     "node": ">=26"
   },
