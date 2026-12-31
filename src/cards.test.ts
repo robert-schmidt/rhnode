@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { band, canFillSwaps, clip, lastOf, memoMs, noLiquidity, poolState, sameLayout, topTen } from "./cards.ts";
+import { band, canFillSwaps, clinkPrice, clip, lastOf, memoMs, noLiquidity, poolState, sameLayout, topTen } from "./cards.ts";
 
 const near = (a: number | null | undefined, b: number, tol = 1e-9) => assert.ok(a != null && Math.abs(a - b) <= Math.abs(b) * tol, `${a} ≠ ${b}`);
 const X96 = 2n ** 96n;
@@ -93,4 +93,15 @@ test("a position moved since the ticks were read is noticed, and never counts be
   assert.ok(!sameLayout(c, 0, 7n) && !sameLayout(c, 50, 12n));
   const [a0, a1] = band(2n ** 96n, 0, 10n ** 6n, new Map([[-10, 10n ** 9n], [10, -(10n ** 9n)]]), -1000, 1000); // 1e9 left since
   assert.ok(a0 > 0 && a1 > 0);
+});
+
+test("Clink curve: priced by its own state, before any trade too; listed, by its last trade", () => {
+  const st = (phase: bigint, reserve: bigint, sold: bigint) => [0n, phase, 0n, 0n, reserve, 0n, 4n * 10n ** 18n, 1_333_333_333_333_333_334n, sold]; // curveOf: 4 ETH to raise
+  near(clinkPrice(st(1n, 0n, 0n)), 1.25e-9); near(clinkPrice(st(2n, 4n * 10n ** 18n, 8n * 10n ** 26n)), 2e-8); // sixteen times the start
+  assert.equal(clinkPrice(st(3n, 0n, 8n * 10n ** 26n)), null);
+  const c = poolState("curve", true, 18, 18, 2000, { q: 0n, own: 1.25e-9, last: null })!;
+  near(c.price, 1.25e-9); assert.equal(c.quoteUsd, 0);
+  near(poolState("curve", true, 18, 6, 1, { q: 10n ** 9n, own: 4e-17, last: 9 })!.price, 4e-5); // a 6-decimal quote
+  assert.equal(poolState("curve", true, 18, 18, 2000, { q: 1n, own: null, last: 7 })!.price, 7);
+  assert.equal(poolState("curve", false, 18, 18, 2000, { q: 1n, own: 4e-17, last: null })!.price, null); // seen from its quote's side
 });

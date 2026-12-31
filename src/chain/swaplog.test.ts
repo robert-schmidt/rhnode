@@ -3,8 +3,8 @@
 // the sign-extension is the part that is easy to get silently wrong.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { decodeSwap, SWAP_V2, SWAP_V3, SWAP_V4, SWAP_PANCAKE_V3, SWAP_METRIC, PONS_CURVE_BUY, PONS_CURVE_SELL, FLAP_BUY, FLAP_SELL, HOODFUN_TRADE, BAGS_BUY, BAGS_SELL } from "./swaplog.ts";
-import { FLAP_PORTAL, HOODFUN_LAUNCHPAD, flapCurveId, flapCurveToken } from "./constants.ts";
+import { decodeSwap, SWAP_V2, SWAP_V3, SWAP_V4, SWAP_PANCAKE_V3, SWAP_METRIC, PONS_CURVE_BUY, PONS_CURVE_SELL, FLAP_BUY, FLAP_SELL, HOODFUN_TRADE, BAGS_BUY, BAGS_SELL, CLINK_TRADE } from "./swaplog.ts";
+import { CLINK_CURVE, FLAP_PORTAL, HOODFUN_LAUNCHPAD, clinkCurveId, clinkCurveToken, flapCurveId, flapCurveToken } from "./constants.ts";
 
 const w = (n: bigint) => (n < 0n ? (1n << 256n) + n : n).toString(16).padStart(64, "0");
 const topicAddr = (a: string) => "0x" + a.slice(2).padStart(64, "0");
@@ -129,4 +129,25 @@ test("Bags curve: the buy of 0x8581f56a… and the sell of 0x44f3e28b… (real l
   assert.equal(sell.amount0, 13858083984961145670949538n); // tokens in (the Transfer leg)
   assert.equal(sell.amount1, -25516469755528757n); // net to the recipient
   assert.ok(Math.abs(price(sell.sqrtPriceX96) / 1.848315748e-9 - 1) < 1e-9);
+});
+
+test("Clink curve: a buy, a sell to another wallet and the buy that sells it out (the real contract, simulated on our node): the trader's quote, the curve's price after", () => {
+  const T = "0xfc9d24cd983faf1819861e843a6de42a8cb11727", A = "0x51e0000000000000000000000000000000005e11", B = "0x51e0000000000000000000000000000000005e12";
+  const log = (ws: bigint[], to = A, address = CLINK_CURVE) => ({ address, topics: [CLINK_TRADE, topicAddr(T), topicAddr(A), topicAddr(to)], data: "0x" + ws.map(w).join("") });
+  const V = 1333333333333333334n, own = (reserve: bigint, sold: bigint) => Number(V + reserve) / (16e27 / 15 - Number(sold)); // curveOf(T).virtualQuote
+  const buy = [1n, 29700000000000000n, 23242278251938079272582094n, 300000000000000n, 29700000000000000n, 23242278251938079272582094n], sell = [0n, 15938669954665846n, 12345678000000000000000001n, 159386699546659n, 13761330045334154n, 10896600251938079272582093n], last = [1n, 3986238669954665846n, 789103399748061920727417907n, 40265037070249150n, 4000000000000000000n, 800000000000000000000000000n];
+  assert.equal(CLINK_TRADE, "0x9b016afcca5988aae8f0eee879e9fd68c4fe9e78be6663184e482592e52c00a5");
+  const b = decodeSwap(log(buy))!, s = decodeSwap(log(sell, B))!, x = decodeSwap(log(last))!;
+  assert.equal(b.venue, "curve"); assert.equal(b.pool, clinkCurveId(T)); assert.equal(clinkCurveToken(b.pool), T);
+  assert.equal(flapCurveToken(b.pool), null); assert.equal(clinkCurveToken(flapCurveId(T)), null); assert.equal(clinkCurveToken(T), null);
+  assert.equal(b.amount1, 30_000_000_000_000_000n); // the 0.03 ETH sent, fee included
+  assert.equal(b.amount0, -buy[2]);
+  assert.equal(s.sender, A); assert.equal(s.recipient, B);
+  assert.equal(s.amount0, sell[2]); assert.equal(s.amount1, -(sell[1] - sell[3])); // what the seller got
+  assert.equal(x.amount1, last[1] + last[3]); assert.equal(last[4], 4_000_000_000_000_000_000n); // 5 ETH sent, the rest came back
+  for (const [d, ws] of [[b, buy], [s, sell], [x, last]] as const) assert.ok(Math.abs(price(d.sqrtPriceX96) / own(ws[4], ws[5]) - 1) < 1e-9);
+  // everything sold back, or too few units to divide by: no price word
+  assert.equal(decodeSwap(log([0n, 100n, 10n ** 24n, 1n, 3n, 0n]))!.sqrtPriceX96, null);
+  assert.equal(decodeSwap(log([1n, 100n, 10n ** 18n, 1n, 100n, 10n ** 18n]))!.sqrtPriceX96, null);
+  assert.equal(decodeSwap(log(buy, A, POOL)), null); // only the contract's own log
 });

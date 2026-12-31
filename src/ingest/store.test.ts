@@ -113,6 +113,21 @@ test("flap curves: vouched only when the pool swaps in its token's flap launch t
   assert.deepEqual([...got], [[real, true], [decoy, false], [same, false]]);
 });
 
+test("Clink: a curve launch makes its pools row, and the token's market is the curve until it is listed; a v4 launch has none of its own", { skip }, async () => {
+  const { official } = await import("../cards.ts"), { registryRow } = await import("./decode.ts"), { CLINK_CURVE, NATIVE_ETH, clinkCurveId } = await import("../chain/constants.ts");
+  const fx = JSON.parse(readFileSync(new URL("../chain/fixtures/logs.json", import.meta.url), "utf8")), time = Math.floor(Date.now() / 1000);
+  const out = { ev_pools: [] as any[], ev_launches: [] as any[] };
+  for (const [i, k] of ["clink_CurveLaunched", "clinkv4_TokenLaunched"].entries()) registryRow(fx[k][0], { block: 20 + i, tx_index: 0, log_index: 0, tx_hash: fx[k][0].transactionHash, time, keep: 512, sign: 1 }, out);
+  await insert("ev_launches", out.ev_launches, "t-clink-launch"); await insert("ev_pools", out.ev_pools, "t-clink-pools");
+  const [c, v4] = out.ev_launches.map((l) => l.token), id = clinkCurveId(c);
+  assert.deepEqual(await rows("SELECT toString(venue) AS venue, manager, factory, token0, token1, verified FROM pools FINAL WHERE pool = {id:String}", { id }),
+    [{ venue: "curve", manager: CLINK_CURVE, factory: CLINK_CURVE, token0: c, token1: NATIVE_ETH, verified: 1 }]);
+  assert.deepEqual([...await official([c, v4])], [[c, id]]);
+  const pool = "0x" + "5".repeat(40);
+  await insert("ev_launches", [{ block: 30, log_index: 0, tx_hash: "0x" + "d".repeat(64), time, token: c, source: "clink", kind: "migration", detail: JSON.stringify({ pool }), keep: 512, sign: 1 }], "t-clink-listed");
+  assert.deepEqual([...await official([c])], [[c, pool]]);
+});
+
 test("contracts: tx and factory creations are created; a reverted one isn't there; one first seen by a log is never first of its kind", { skip }, async () => {
   const { deriveContracts } = await import("../projector/contracts.ts");
   const A = (c: string) => "0x" + c.repeat(40), H = (c: string) => "0x" + c.repeat(64);

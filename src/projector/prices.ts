@@ -75,7 +75,7 @@ export function priceSwap(s: Swap, tokenDecimals: number | undefined, ethUsd: nu
     if (quoteAmount * toUsd < 1) return null;
     raw = Math.abs(Number(quoteDelta) / Number(tokenDelta));
   }
-  // Flap's price word (swaplog.ts) is over 18 quote decimals whatever the quote has; hood.fun's and Bags' are raw ratios
+  // Flap's price word (swaplog.ts) is over 18 quote decimals whatever the quote has; hood.fun's, Bags' and Clink's are raw ratios
   // (hood.fun shares Flap's id shape, and its quote is native ETH: 18 either way)
   const price = raw * 10 ** (tokenDecimals - (word && !limit && flapCurveToken(s.pool) ? 18 : dq));
   return { ...side, tokenDelta, quoteDelta, price, quoteAmount, priceUsd: price * toUsd, usd: quoteAmount * toUsd };

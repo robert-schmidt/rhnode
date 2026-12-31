@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mainPools, priceSwap, sides, unpaid } from "./prices.ts";
-import { FLAP_CURVE_BEACON, NATIVE_ETH, USDG, WETH } from "../chain/constants.ts";
+import { FLAP_CURVE_BEACON, NATIVE_ETH, USDG, WETH, clinkCurveId } from "../chain/constants.ts";
 const POOL = "0x" + "11".repeat(20);
 const FLAP_ID = "0x" + "0".repeat(24) + "22".repeat(20); // a Flap curve id (constants.ts flapCurveId)
 
@@ -105,6 +105,12 @@ test("Bags curve: its price word is the raw ratio, read with the quote's own dec
   // the same word against a 6-decimal quote: 1e12 times the price a Flap id would give
   const u = priceSwap({ venue: "curve", pool: POOL, a0: "-1000000000000000000000", a1: "1262", sqrt: sq(1262178458), token0: TOKEN, token1: USDG }, 18, 2000)!;
   assert.ok(Math.abs(u.price / 1.262178458e3 - 1) < 1e-9, String(u.price));
+});
+
+test("Clink curve: its id tells it from Flap's, so its price is read with the quote's own decimals", () => {
+  // 1,000 USDG (6 decimals) for 25M tokens at 0.00004 USDG each, raw 4e-17
+  const u = priceSwap({ venue: "curve", pool: clinkCurveId(TOKEN), a0: "-25000000000000000000000000", a1: "1000000000", sqrt: BigInt(Math.round(Math.sqrt(4e-17) * 2 ** 96)).toString(), token0: TOKEN, token1: USDG }, 18, 2000)!;
+  assert.ok(Math.abs(u.priceUsd / 4e-5 - 1) < 1e-6, String(u.priceUsd)); assert.equal(u.usd, 1000);
 });
 
 test("mainPools: a side pool never prices a bridge; a new busy pool does at once; a pool quiet for a day is out", () => {

@@ -2,14 +2,14 @@
 // the tip. Read by the API (GET /v1/tokens/{t}, POST /v1/tokens) and the explorer's token pages. Definitions (2026-10-31):
 // - main pool: a launchpad token's own market (official: true), never another pool: Pons v2's curve until it graduates, then
 //   the meme-hook v4 pool created in the graduation's block (decoys use that hook too); Flap's and hood.fun's migration pool
-//   (Flap's curve in the portal before that, decoded since 2026-11-29; none for hood.fun, whose curve isn't decoded); Bags'
+//   (their curve inside the portal / launchpad before that), as is Clink's v2 pair; Bags'
 //   poolId from TokenCreated. Any other token: against a quote asset,
 //   verified first, then most net USD volume in 24 h, then most ever (1-minute candles);
 // - net volume: a tx's swaps in one pool count as what is left after buys and sells cancel (a same-tx round trip, wash,
 //   counts ~0); the *_raw_usd fields keep the gross, so wash shows as the gap;
 // - a main pool against a non-quote token is priced through it (quote_via: its last hour's USD price, the projector's
 //   bridge rule in projector/prices.ts); without such a price, the pool has none;
-// - liquidity_usd from the pool's state at the tip: a bonding curve's real quote balance (price: its last trade); v2 reserves; v3 and v4 active liquidity (the tokens the positions
+// - liquidity_usd from the pool's state at the tip: a bonding curve's real quote balance (price: its last trade; Clink's: the curve's own, so before any trade too); v2 reserves; v3 and v4 active liquidity (the tokens the positions
 //   hold within ×/÷10,000 of the price, by a walk over the initialized ticks: a full-range pool gives its reserves, a
 //   one-tick position its real size, not its virtual reserves); a Metric OMM pool's both balances (price: its last trade); liquidity_quote_usd the quote side alone (what a sell
 //   meets: a one-sided pool has a large liquidity_usd and almost none of it); v3 also liquidity_balances_usd (all it holds);
@@ -26,7 +26,7 @@
 import { parseAbi } from "viem";
 import { rows } from "./ch.ts";
 import { PROTOCOL } from "./chain/protocol.ts";
-import { FLAP_PORTAL, HOODFUN_LAUNCHPAD, MULTICALL3, NATIVE_ETH, PONS_V2_MEME_HOOK, USDG, V4_STATE_VIEW, WETH, flapCurveId, flapCurveToken } from "./chain/constants.ts";
+import { CLINK_CURVE, FLAP_PORTAL, HOODFUN_LAUNCHPAD, MULTICALL3, NATIVE_ETH, PONS_V2_MEME_HOOK, USDG, V4_STATE_VIEW, WETH, clinkCurveToken, flapCurveId, flapCurveToken } from "./chain/constants.ts";
 import { bridgesNow, QUOTE_DECIMALS, sides } from "./projector/prices.ts";
 import { multicall, type Call } from "./projector/pools.ts";
 import type { Client } from "./chain/upstream.ts";
@@ -43,6 +43,10 @@ const MC3 = parseAbi(["function getEthBalance(address) view returns (uint256)"])
 const FLAP = parseAbi(["function getTokenV2(address) view returns (uint8, uint256, uint256, uint256, uint8, uint256, uint256)"]);
 // hood.fun's launchpad: a curve's state, word 2 its real ETH
 const HOODFUN = parseAbi(["function curves(address) view returns (uint128, uint128, uint128, uint128, address, uint48, bool, bool, uint16)"]);
+// Clink's: its first 9 words, 1 the phase (1 trading, 2 sold out, 3 listed), 4 the quote raised, 7 the virtual quote, 8 the tokens sold
+const CLINK = parseAbi(["function curveOf(address) view returns (address, uint8, uint40, uint40, uint128, uint128, uint128, uint128, uint128)"]);
+/** PURE. A Clink curve's own price, raw quote per raw token (swaplog.ts CLINK_TRADE); null once it is listed. */
+export const clinkPrice = (c: readonly bigint[]) => (Number(c[1]) === 1 || Number(c[1]) === 2 ? Number(c[7] + c[4]) / (16e27 / 15 - Number(c[8])) : null);
 const V2 = parseAbi(["function getReserves() view returns (uint112, uint112, uint32)"]);
 // only the first two words: v3 forks disagree on the rest of slot0
 const V3 = parseAbi(["function slot0() view returns (uint160, int24)", "function liquidity() view returns (uint128)",
@@ -56,7 +60,7 @@ export const NET24 = `SELECT token, pool, any(qt) AS q, sum(abs(nt)) AS nv, sum(
   FROM (SELECT token, pool, tx_hash, any(quote) AS qt, min(time) AS tm,
     sum(if(quote_delta > 0, usd, -usd) * sign) AS nt, sum(usd * sign) AS gr FROM ev_prices
     WHERE token IN {t:Array(String)} AND time >= now() - INTERVAL 1 DAY GROUP BY token, pool, tx_hash) GROUP BY token, pool`;
-// Per launchpad token (only tokens of Pons v2, Bags, Flap, hood.fun get an entry), its own market (op; '' when it has
+// Per launchpad token (only tokens of Pons v2, Bags, Flap, hood.fun and Clink's curves get an entry), its own market (op; '' when it has
 // none yet). PREWHERE before FINAL: token and kind are in kept_launches' key, so every version of a row has them and
 // filtering before the merge keeps FINAL's answer (8.6 s / 300 MiB -> 2.4 s / 62 MiB for 50 tokens, 2026-11-01).
 // The launch and migration rows come from one read, and pools (the graduated Pons pool, by hook and tokens) is read only
@@ -67,7 +71,7 @@ export async function official(t: string[]): Promise<Map<string, string>> {
   const rs = await rows<{ token: string; kind: string; source: string; block: string; detail: string }>(
     `SELECT token, toString(kind) AS kind, source, toString(block) AS block, detail FROM kept_launches FINAL
      PREWHERE token IN {t:Array(String)} AND kind IN ('launch', 'migration') WHERE sign = 1
-       AND (kind = 'migration' OR source IN ('pons-v2', 'bags', 'flap', 'hood-fun')) ORDER BY block LIMIT 1 BY token, kind`, { t });
+       AND (kind = 'migration' OR source IN ('pons-v2', 'bags', 'flap', 'hood-fun', 'clink')) ORDER BY block LIMIT 1 BY token, kind`, { t });
   const L = new Map(rs.filter((r) => r.kind === "launch").map((r) => [r.token, r])), M = new Map(rs.filter((r) => r.kind === "migration").map((r) => [r.token, r]));
   const field = (detail: string | undefined, k: string) => { try { const v = JSON.parse(detail || "{}")[k]; return typeof v === "string" ? v : ""; } catch { return ""; } };
   const grad = [...L.values()].filter((l) => l.source === "pons-v2" && M.has(l.token)).map((l) => l.token);
@@ -81,11 +85,13 @@ export async function official(t: string[]): Promise<Map<string, string>> {
   const bags = [...L.values()].filter((l) => l.source === "bags").map((l) => field(l.detail, "poolId")).filter(Boolean);
   const live = new Set(bags.length ? (await rows<{ pool: string }>("SELECT DISTINCT pool FROM pools PREWHERE pool IN {p:Array(String)}", { p: bags })).map((r) => r.pool) : []);
   // Bags' second factory names no pool we trust at launch: such a token's market comes from its trades, like any token's.
-  return new Map([...L.values()].filter((l) => l.source !== "bags" || field(l.detail, "poolId")).map((l) => [l.token,
+  // Clink's v4 and v3 factories open the coin in a pool (no curve in the launch): from its trades too.
+  return new Map([...L.values()].filter((l) => (l.source !== "bags" || field(l.detail, "poolId")) && (l.source !== "clink" || field(l.detail, "curve"))).map((l) => [l.token,
     l.source === "pons-v2" ? (M.has(l.token) ? G.get(l.token) ?? "" : field(l.detail, "curve"))
       : l.source === "bags" ? (live.has(field(l.detail, "poolId")) ? field(l.detail, "poolId") : field(l.detail, "curve") || field(l.detail, "poolId"))
       // Flap, hood.fun: the token's curve inside the portal / launchpad until a migration names a pool
       : (l.source === "flap" || l.source === "hood-fun") && !M.has(l.token) ? flapCurveId(l.token)
+      : l.source === "clink" && !M.has(l.token) ? field(l.detail, "curve")
       : field(M.get(l.token)?.detail, "pool")]));
 }
 const BAND = 92_103, MAX_TICK = 887_272; // ln(10,000) / ln(1.0001) ticks each side
@@ -109,14 +115,14 @@ type Mid = { price: number | null; liquidityUsd: number | null; quoteUsd: number
 
 /** PURE. Price (quote per token, human units) and liquidity from a pool's state at the tip. */
 export function poolState(venue: string, tokenIs0: boolean, dt: number | null, dq: number, quoteUsd: number | null,
-  s: { r0?: bigint; r1?: bigint; sqrt?: bigint; L?: bigint; b0?: bigint; b1?: bigint; band?: [number, number]; q?: bigint; last?: number | null }): Mid | null {
+  s: { r0?: bigint; r1?: bigint; sqrt?: bigint; L?: bigint; b0?: bigint; b1?: bigint; band?: [number, number]; q?: bigint; own?: number | null; last?: number | null }): Mid | null {
   const usd = (quoteRaw: number) => (quoteUsd == null ? null : (2 * quoteRaw / 10 ** dq) * quoteUsd);
-  // A bonding curve's price is its last trade (its virtual reserves aren't real money); its liquidity is the quote it
+  // A bonding curve's price is its last trade, or its own where that was read (`own`, raw); its liquidity is the quote it
   // really holds, which is all a seller can be paid from.
   if (venue === "curve") {
     if (s.q == null) return null;
     const q = quoteUsd == null ? null : (Number(s.q) / 10 ** dq) * quoteUsd;
-    return { price: s.last ?? null, liquidityUsd: q, quoteUsd: q, kind: "curve", balancesUsd: null };
+    return { price: s.own != null && dt != null && tokenIs0 ? s.own * 10 ** (dt - dq) : s.last ?? null, liquidityUsd: q, quoteUsd: q, kind: "curve", balancesUsd: null };
   }
   // Metric OMM: the price is an oracle's, so its last trade; liquidity what the pool holds of both tokens
   if (venue === "omm") {
@@ -176,7 +182,7 @@ const mc = (up: Up, cs: Call[]) => Promise.all(Array.from({ length: Math.ceil(cs
 type Tip = { pool: string; venue: string; token0: string; token1: string; spacing: number; manager?: string; hooks?: string };
 // multicall answers: a tuple (getReserves, slot0, getSlot0) or a bigint (liquidity, balanceOf), undefined on failure
 type Raw = (readonly bigint[] & bigint) | undefined;
-type State = { w: (k: number) => Raw; band?: [number, number] };
+type State = { w: (k: number) => Raw; band?: [number, number]; own?: number | null };
 
 /** Bridge prices: a token's last USD price from its main quote pools, with ≥ $1,000 of ≥ $100 swaps in them in the hour
  *  (the projector's bridge rule, prices.ts mainPools), and its decimals; a pool against a non-quote token (a launch paired
@@ -197,8 +203,9 @@ async function tipState(up: Up, ps: (Tip & { quote: string })[]): Promise<Map<st
     if (slots.has(p.pool)) continue;
     slots.set(p.pool, calls.length);
     if (p.venue === "v2") calls.push({ target: p.pool, abi: V2, fn: "getReserves" });
-    else if (p.venue === "curve") { const q = p.quote, ft = flapCurveToken(p.pool); // a Flap or hood.fun curve is an id inside the portal / launchpad, not an address
-      calls.push(ft && p.manager === HOODFUN_LAUNCHPAD ? { target: HOODFUN_LAUNCHPAD, abi: HOODFUN, fn: "curves", args: [ft] }
+    else if (p.venue === "curve") { const q = p.quote, ft = flapCurveToken(p.pool), ct = clinkCurveToken(p.pool); // a Flap, hood.fun or Clink curve is an id inside the portal / launchpad, not an address
+      calls.push(ct ? { target: CLINK_CURVE, abi: CLINK, fn: "curveOf", args: [ct] }
+        : ft && p.manager === HOODFUN_LAUNCHPAD ? { target: HOODFUN_LAUNCHPAD, abi: HOODFUN, fn: "curves", args: [ft] }
         : ft ? { target: FLAP_PORTAL, abi: FLAP, fn: "getTokenV2", args: [ft] }
         : q === NATIVE_ETH || !q ? { target: MULTICALL3, abi: MC3, fn: "getEthBalance", args: [p.pool] } : { target: q, abi: ERC20, fn: "balanceOf", args: [p.pool] }); }
     else if (p.venue === "omm") calls.push({ target: p.token0, abi: ERC20, fn: "balanceOf", args: [p.pool] }, { target: p.token1, abi: ERC20, fn: "balanceOf", args: [p.pool] });
@@ -206,7 +213,11 @@ async function tipState(up: Up, ps: (Tip & { quote: string })[]): Promise<Map<st
       { target: p.token0, abi: ERC20, fn: "balanceOf", args: [p.pool] }, { target: p.token1, abi: ERC20, fn: "balanceOf", args: [p.pool] });
     else calls.push({ target: V4_STATE_VIEW, abi: SV, fn: "getSlot0", args: [p.pool] }, { target: V4_STATE_VIEW, abi: SV, fn: "getLiquidity", args: [p.pool] });
   }
-  const res = await mc(up, calls);
+  const res = await mc(up, calls), own = new Map<string, number | null>();
+  for (const p of ps) if (p.venue === "curve" && clinkCurveToken(p.pool) && !own.has(p.pool)) {
+    const i = slots.get(p.pool)!, r = res[i] as readonly bigint[] | null;
+    own.set(p.pool, r && clinkPrice(r)); res[i] = r ? r[4] : null;
+  }
   for (const p of ps) if (p.venue === "curve" && flapCurveToken(p.pool)) { const i = slots.get(p.pool)!, r = res[i] as readonly bigint[] | null; res[i] = r ? r[p.manager === HOODFUN_LAUNCHPAD ? 2 : 1] : null; }
   const at = (pool: string, k: number) => (res[slots.get(pool)! + k] ?? undefined) as Raw;
 
@@ -251,12 +262,12 @@ async function tipState(up: Up, ps: (Tip & { quote: string })[]): Promise<Map<st
     if (c) bands.set(p.pool, band(at(p.pool, 0)![0], tick, at(p.pool, 1)!, c.net, Math.max(c.lo, tick - BAND), Math.min(c.hi, tick + BAND)));
   }
 
-  return new Map(ps.map((p) => [p.pool, { w: (k: number) => at(p.pool, k), band: bands.get(p.pool) }]));
+  return new Map(ps.map((p) => [p.pool, { w: (k: number) => at(p.pool, k), band: bands.get(p.pool), own: own.get(p.pool) }]));
 }
 
 /** poolState's input from a pool's state at the tip; `last`: its last price (curve, omm) */
 const stOf = (venue: string, s: State, last: number | null) => venue === "v2" ? { r0: s.w(0)?.[0], r1: s.w(0)?.[1] }
-  : venue === "curve" ? { q: s.w(0) as bigint | undefined, last } : venue === "omm" ? { b0: s.w(0) as bigint | undefined, b1: s.w(1) as bigint | undefined, last }
+  : venue === "curve" ? { q: s.w(0) as bigint | undefined, own: s.own, last } : venue === "omm" ? { b0: s.w(0) as bigint | undefined, b1: s.w(1) as bigint | undefined, last }
   : { sqrt: s.w(0)?.[0], L: s.w(1) as bigint | undefined, b0: s.w(2) as bigint | undefined, b1: s.w(3) as bigint | undefined, band: s.band };
 
 /** Why a pool's own price is not a market price; null: nothing found (or its state could not be read). */

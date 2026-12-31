@@ -14,6 +14,9 @@ import {
   BAGS_FACTORY_V0,
   BAGS_FACTORY_V2,
   BAGS_V4_HOOK,
+  CLINK_CURVE,
+  CLINK_V3_FACTORY,
+  CLINK_V4_FACTORY,
   FLAP_PORTAL,
   HOODFUN_LAUNCHPAD,
   NOXA_FACTORY,
@@ -29,6 +32,7 @@ import {
   V3LAUNCH_FACTORY,
   NATIVE_ETH,
   WETH,
+  clinkCurveId,
   flapCurveId,
   lc,
 } from "./constants.ts";
@@ -36,14 +40,15 @@ import {
 /** curve: a launchpad's bonding curve named by an event of its own (Flap's portal curves; a Pons curve's row comes from its launch). */
 export type PoolKind = "v2" | "v3" | "v4" | "curve";
 
-/** The curve a launch starts on, when its trades are priced by the curve's own events (swaplog.ts HOODFUN_TRADE, BAGS_*):
+/** The curve a launch starts on, when its trades are priced by the curve's own events (swaplog.ts HOODFUN_TRADE, BAGS_*, CLINK_TRADE):
  *  the launch makes the curve's pools row (ingest decode.ts registryRow), token0 the token and token1 the quote. hood.fun's
  *  is an id under its launchpad, quoted in native ETH. A Bags curve is its own contract; one quoted in WETH takes and
  *  pays native ETH and wraps only the fees (realQuoteReserves = its ETH balance, no WETH, on 3 curves of both factories,
- *  2026-11-29), so its quote is native ETH. Pons v2's row comes from kept_launches (migration 022), Flap's from TokenQuoteSet. */
+ *  2026-11-29), so its quote is native ETH. Clink's launch names the curve's id and its quote as they are. Pons v2's row comes from kept_launches (migration 022), Flap's from TokenQuoteSet. */
 export const curvePool = (ev: ChainEvent): { pool: string; quote: string } | null =>
   ev.kind !== "launch" ? null
     : ev.source === "hood-fun" ? { pool: flapCurveId(ev.token), quote: NATIVE_ETH }
+    : ev.source === "clink" && ev.curve ? { pool: ev.curve, quote: ev.pairToken! }
     : ev.source === "bags" && ev.curve ? { pool: ev.curve, quote: !ev.pairToken || ev.pairToken === WETH ? NATIVE_ETH : ev.pairToken }
     : null;
 
@@ -341,6 +346,61 @@ const entries: Entry[] = [
     normalize: (a) => s(a.pool) === UNIV4_POOL_MANAGER
       ? { kind: "migration", source: "traderbook", token: s(a.token), poolKind: "v4" }
       : { kind: "migration", source: "traderbook", token: s(a.token), pool: s(a.pool), poolKind: "v3" },
+  },
+
+  // ── Clink (2026-12-31; ABIs from Sourcify, exact matches): every curve inside ClinkCurve, a sold-out one listed on the v2
+  // factory by anyone's migrate(). A curve launch names its curve (constants.ts clinkCurveId); the v4 and v3 factories' coins
+  // open in a pool, so theirs name none and their market comes from their trades. ──
+  {
+    key: "clink:CurveLaunched",
+    address: CLINK_CURVE,
+    topic0: "0x23a4b817b3d6ac09e3153ac755ac2bf9a31b06cc8e4330975e4ffd7e356fa1b2",
+    abi: parseAbiItem(
+      "event CurveLaunched(address indexed token, address indexed creator, address indexed quoteToken, uint256 configId, uint256 target, uint256 virtualQuote, address pair, address creatorFeeRecipient, string name, string symbol, string metadataURI)",
+    ) as AbiEvent,
+    observed: "live log 2026-12-31 (TESTV2, the first launch, fixtures)",
+    normalize: (a) => ({ kind: "launch", source: "clink", token: s(a.token), deployer: s(a.creator), pairToken: s(a.quoteToken), curve: clinkCurveId(s(a.token)),
+      graduationThreshold: String(a.target), name: String(a.name ?? ""), symbol: String(a.symbol ?? ""), metadataUri: String(a.metadataURI ?? "") }),
+  },
+  {
+    key: "clink:CurveClosed",
+    address: CLINK_CURVE,
+    topic0: "0x7af3bd9259c7bc9a2357d79512d0010fa7c7db320399e52280e157a6d725b624",
+    abi: parseAbiItem("event CurveClosed(address indexed token, uint256 raised)") as AbiEvent,
+    observed: "verified ABI; no live sample yet (2026-12-31)",
+    normalize: (a) => ({ kind: "graduated", source: "clink", token: s(a.token) }),
+  },
+  {
+    key: "clink:CurveListed",
+    address: CLINK_CURVE,
+    topic0: "0x60270c0c1adf3d9172273d4d61f897bfda68781a618a4d12e8f0b41811fcd0d0",
+    abi: parseAbiItem(
+      "event CurveListed(address indexed token, address indexed pair, address indexed caller, uint256 quoteAmount, uint256 tokenAmount, uint256 tokensBurned, uint256 liquidityBurned, uint256 callerPaid, uint256 protocolPaid)",
+    ) as AbiEvent,
+    observed: "verified ABI; no live sample yet (2026-12-31)",
+    normalize: (a) => ({ kind: "migration", source: "clink", token: s(a.token), pool: s(a.pair), poolKind: "v2" }),
+  },
+  {
+    key: "clinkv4:TokenLaunched",
+    address: CLINK_V4_FACTORY,
+    topic0: "0x550c1f2ecca3484dcc766f320906f4158068b7460d4a7dd91a02efe7b115c0dc",
+    abi: parseAbiItem(
+      "event TokenLaunched(address indexed token, address indexed creator, address indexed quoteToken, bytes32 poolId, uint256 positionId, uint256 configId, int24 openingTick, uint256 supply, string name, string symbol, string metadataURI)",
+    ) as AbiEvent,
+    observed: "live factory log 2026-12-31 (fixtures)",
+    normalize: (a) => ({ kind: "launch", source: "clink", token: s(a.token), deployer: s(a.creator), poolId: String(a.poolId), poolKind: "v4", pairToken: s(a.quoteToken),
+      name: String(a.name ?? ""), symbol: String(a.symbol ?? ""), metadataUri: String(a.metadataURI ?? "") }),
+  },
+  {
+    key: "clinkv3:TokenLaunched",
+    address: CLINK_V3_FACTORY,
+    topic0: "0x550c1f2ecca3484dcc766f320906f4158068b7460d4a7dd91a02efe7b115c0dc",
+    abi: parseAbiItem(
+      "event TokenLaunched(address indexed token, address indexed creator, address indexed quoteToken, bytes32 poolId, uint256 positionId, uint256 configId, int24 openingTick, uint256 supply, string name, string symbol, string metadataURI)",
+    ) as AbiEvent,
+    observed: "live factory log 2026-12-31 (fixtures)",
+    normalize: (a) => ({ kind: "launch", source: "clink", token: s(a.token), deployer: s(a.creator), pool: "0x" + s(a.poolId).slice(26), poolKind: "v3", pairToken: s(a.quoteToken),
+      name: String(a.name ?? ""), symbol: String(a.symbol ?? ""), metadataUri: String(a.metadataURI ?? "") }),
   },
 
   // ── pools.trade (Uniswap's UERC20Factory — "built by Uniswap for RH Chain") ──

@@ -12,7 +12,7 @@
 // reads, with a test. v2 has no signed amounts, so its in/out pairs are stored
 // as in − out per token.
 import { toEventSelector } from "viem";
-import { FLAP_PORTAL, HOODFUN_LAUNCHPAD, flapCurveId } from "./constants.ts";
+import { CLINK_CURVE, FLAP_PORTAL, HOODFUN_LAUNCHPAD, clinkCurveId, flapCurveId } from "./constants.ts";
 
 export const SWAP_V2 = toEventSelector("Swap(address,uint256,uint256,uint256,uint256,address)");
 export const SWAP_V3 = toEventSelector("Swap(address,address,int256,int256,uint160,uint128,int24)");
@@ -57,6 +57,16 @@ export const HOODFUN_TRADE = toEventSelector("Trade(address,address,bool,uint256
 export const BAGS_BUY = toEventSelector("TokensBought(address,address,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256)");
 export const BAGS_SELL = toEventSelector("TokensSold(address,address,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256,uint256)");
 
+// Clink's curves live inside ClinkCurve (Sourcify exact match): CurveTrade(token indexed, trader indexed, recipient indexed,
+// isBuy, quoteAmount, tokenAmount, fee, reserve, sold). quoteAmount is what the reserve gained or gave, so the trader's is
+// that plus the fee on a buy, less it on a sell; reserve and sold are after the trade. The price is the curve's after the
+// trade, x / y with x = virtualQuote + reserve and y = Y - sold (Y = 16/15 of the 1e27 supply). The log doesn't carry
+// virtualQuote, but x * y never changes (virtualQuote * Y at the start), which makes the price reserve * Y / (sold * y). The
+// contract rounds in its own favour, up to a unit of the quote per sell, so under CLINK_MIN units in the reserve (or with all
+// sold back) there is no price word and the trade's own price stands. The curve's own log only: the pool id comes from a topic.
+export const CLINK_TRADE = toEventSelector("CurveTrade(address,address,address,bool,uint256,uint256,uint256,uint256,uint256)");
+const CLINK_Y = 16e27 / 15, CLINK_MIN = 1_000_000n;
+
 // Metric OMM (an oracle-priced bin market maker; ~35K swaps a day in 78 pools, 2026-10-31): Swap(sender, recipient,
 // details, amountDeltas, platformFees), amountDeltas packing amount0 (high 128 bits) and amount1 (low), both signed and
 // pool-side like v3's (MetricOmmPool.sol on Sourcify; checked against the Transfer legs of 0x88492ce2…, 2026-10-31).
@@ -74,7 +84,7 @@ export type SwapLog = {
   amount0: bigint;
   amount1: bigint;
   /** null on v2: a pair has no price word. A Flap curve: its postPrice as a sqrt price over 18 quote decimals (above);
-   *  a hood.fun or Bags curve: its price after the trade as a sqrt price, raw quote per raw token. */
+   *  a hood.fun, Bags or Clink curve: its price after the trade as a sqrt price, raw quote per raw token. */
   sqrtPriceX96: bigint | null;
   liquidity: bigint | null;
   tick: number | null;
@@ -151,6 +161,16 @@ export function decodeSwap(log: { address: string; topics: string[]; data: strin
         venue: "curve", pool: flapCurveId(addr(log.topics[1])), sender: who, recipient: who,
         amount0: buy ? -amount : amount, amount1: buy ? eth : -eth,
         sqrtPriceX96: sqrtX96(Number(uint(word(hex, 4))) / Number(uint(word(hex, 5)))), liquidity: null, tick: null, fee: null,
+      };
+    }
+    if (t0 === CLINK_TRADE && log.address.toLowerCase() === CLINK_CURVE) {
+      if (hex.length < 64 * 6 || log.topics.length < 4) return null;
+      const [quote, amount, fee, reserve, sold] = [1, 2, 3, 4, 5].map((i) => uint(word(hex, i))), buy = uint(word(hex, 0)) === 1n;
+      return {
+        venue: "curve", pool: clinkCurveId(addr(log.topics[1])), sender: addr(log.topics[2]), recipient: addr(log.topics[3]),
+        amount0: buy ? -amount : amount, amount1: buy ? quote + fee : fee - quote,
+        sqrtPriceX96: reserve >= CLINK_MIN && sold > 0n ? sqrtX96((Number(reserve) * CLINK_Y) / (Number(sold) * (CLINK_Y - Number(sold)))) : null,
+        liquidity: null, tick: null, fee: null,
       };
     }
     if (t0 === BAGS_BUY || t0 === BAGS_SELL) {

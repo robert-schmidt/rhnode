@@ -11,7 +11,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { curvePool, decodeChainLog, registryEntries, tokenSideOf, type RawLog } from "./registry.ts";
-import { NATIVE_ETH, WETH, flapCurveId } from "./constants.ts";
+import { NATIVE_ETH, WETH, clinkCurveId, flapCurveId } from "./constants.ts";
 
 const fixtures = JSON.parse(readFileSync(new URL("./fixtures/logs.json", import.meta.url), "utf8")) as Record<string, RawLog[]>;
 
@@ -97,4 +97,19 @@ test("curvePool: a hood.fun or Bags launch (real logs) names the curve its trade
   assert.deepEqual(curvePool(b2), { pool: b2.curve, quote: b2.pairToken === WETH ? NATIVE_ETH : b2.pairToken });
   assert.equal(curvePool(ev("ponsv2_TokenLaunched")), null); // its row comes from kept_launches
   assert.equal(curvePool(ev("flap_TokenCreated")), null); // its row comes from TokenQuoteSet
+});
+
+test("Clink: a curve launch names its curve and its quote, a v4 or v3 launch its pool and no curve; a sold-out curve lists into the v2 pair", () => {
+  const ev = (k: string) => decodeChainLog(fixtures[k][0])!.event, c = ev("clink_CurveLaunched"), v4 = ev("clinkv4_TokenLaunched"), v3 = ev("clinkv3_TokenLaunched");
+  assert.ok(c.kind === "launch" && v4.kind === "launch" && v3.kind === "launch");
+  assert.equal(c.symbol, "TESTV2");
+  assert.deepEqual(curvePool(c), { pool: clinkCurveId(c.token), quote: NATIVE_ETH });
+  assert.equal(curvePool({ ...c, pairToken: WETH })!.quote, WETH); // the quote as the launch names it
+  assert.equal(curvePool(v4), null); assert.equal(curvePool(v3), null);
+  assert.match(v4.poolId!, /^0x[0-9a-f]{64}$/); assert.equal(v3.pool, "0x12d640a468116575c3fed023dbca711a82606c51");
+  // CurveClosed and CurveListed as the contract emits them (simulated on our node, 2026-12-31: none has happened yet)
+  const log = (topics: string[], data: string) => decodeChainLog({ ...fixtures.clink_CurveLaunched[0], topics, data } as RawLog)!.event;
+  assert.deepEqual(log(["0x7af3bd9259c7bc9a2357d79512d0010fa7c7db320399e52280e157a6d725b624", "0x000000000000000000000000fc9d24cd983faf1819861e843a6de42a8cb11727"], "0x0000000000000000000000000000000000000000000000003782dace9d900000"), { kind: "graduated", source: "clink", token: c.token });
+  assert.deepEqual(log(["0x60270c0c1adf3d9172273d4d61f897bfda68781a618a4d12e8f0b41811fcd0d0", "0x000000000000000000000000fc9d24cd983faf1819861e843a6de42a8cb11727", "0x0000000000000000000000003737fe9cdb3a54d652bdc76c7a29c07089f4a1c6", "0x00000000000000000000000051e0000000000000000000000000000000005e12"], "0x00000000000000000000000000000000000000000000000036f4bf04de8c0000000000000000000000000000000000000000000000a3c82181f27fca8600000000000000000000000000000000000000000000000001a784379d99db420000000000000000000000000000000000000000000000000005edf5e22ea4eba8a0d90000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000008e1bc9bf040000"),
+    { kind: "migration", source: "clink", token: c.token, pool: "0x3737fe9cdb3a54d652bdc76c7a29c07089f4a1c6", poolKind: "v2" }); // the pair its launch had named
 });

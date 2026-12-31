@@ -63,10 +63,20 @@ export const flapCurveId = (token: string) => "0x" + "0".repeat(24) + token.slic
  *  launchpad as Flap's are inside the portal, use the same id (a token launches on one of them); pools.manager tells which. */
 export const flapCurveToken = (pool: string) => (pool.length === 66 && pool.startsWith("0x" + "0".repeat(24)) ? "0x" + pool.slice(26) : null);
 export const HOODFUN_LAUNCHPAD = "0x5fcc1df0dc020cf454e742e9a8ae2554c37a452c"; // "HoodCustomLaunchpad"
+// Clink (live 2026-12-31, Sourcify exact matches): "ClinkCurve" holds every curve and lists a sold-out one on UNIV2_FACTORY;
+// the other two open a coin straight in a v4 / v3 pool.
+export const CLINK_CURVE = "0xabefcd24f878ac7afba9de9374ca0ed4fb45d275";
+export const CLINK_V4_FACTORY = "0x977080b0391b3e89c7cf8e66b019646994595df6";
+export const CLINK_V3_FACTORY = "0xd3d4437df9d9a5053ca21c644895c28d3d4db2a8";
+// A Clink curve's pool is an id under ClinkCurve: the token padded on the right, so the id alone tells it from a Flap or
+// hood.fun one. It must: Clink takes quotes of any decimals and its price is a raw ratio, a Flap id's is over 18 (prices.ts).
+export const clinkCurveId = (token: string) => token.toLowerCase() + "0".repeat(24);
+/** The token of a Clink curve id, null for anything else. */
+export const clinkCurveToken = (pool: string) => (pool.length === 66 && pool.endsWith("0".repeat(24)) ? pool.slice(0, 42) : null);
 
 /** Every launchpad/factory address we know — protocol custody, never a
  *  stakeholder. One list so the scanner and read-path exclusions agree. */
-export const LAUNCHPAD_ADDRS = () => [HOODFUN_LAUNCHPAD, FLAP_PORTAL, PONS_V1_FACTORY, PONS_V2_FACTORY, BAGS_FACTORY_V0, BAGS_FACTORY, BAGS_FACTORY_V2, NOXA_FACTORY, UERC20_FACTORY, V3LAUNCH_FACTORY, TRADERBOOK_PAD];
+export const LAUNCHPAD_ADDRS = () => [HOODFUN_LAUNCHPAD, FLAP_PORTAL, PONS_V1_FACTORY, PONS_V2_FACTORY, BAGS_FACTORY_V0, BAGS_FACTORY, BAGS_FACTORY_V2, NOXA_FACTORY, UERC20_FACTORY, V3LAUNCH_FACTORY, TRADERBOOK_PAD, CLINK_CURVE, CLINK_V4_FACTORY, CLINK_V3_FACTORY];
 // Bags' earliest factory ("BagsFactory", Sourcify exact match): 310 launches, blocks 6,357,918-9,722,618 (2026-07-10 to
 // 07-14, counted on our node 2026-11-29), then replaced by the next one. Its curves are minimal proxies of the same
 // BagsBondingCurve code (0xa84725b1…), so they emit the same trade events.
@@ -130,6 +140,7 @@ export const INFRA_WALLETS = new Set(
     SWAP_ROUTER_V3, QUOTER_V2, UNIVERSAL_ROUTER, V2_ROUTER, PERMIT2,
     UNIV4_POOL_MANAGER, UERC20_FACTORY,
     PONS_V1_FACTORY, PONS_V2_FACTORY, NOXA_FACTORY, FLAP_PORTAL, HOODFUN_LAUNCHPAD, BAGS_FACTORY_V0, BAGS_FACTORY, BAGS_FACTORY_V2, V3LAUNCH_FACTORY, TRADERBOOK_PAD,
+    CLINK_CURVE, CLINK_V4_FACTORY, CLINK_V3_FACTORY,
     // The v4 hooks themselves hold tokens: the Pons v2 hook takes a 2–4% swap
     // fee in-kind and sweeps it, which on a token page's tape looked like the
     // hook selling 49,740 ETERNAL (observed 2026-09-14). It is the fee, not a

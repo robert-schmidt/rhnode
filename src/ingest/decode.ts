@@ -158,7 +158,7 @@ export function registryRow(l: RpcLog, lb: Record<string, unknown>, out: Pick<Ro
       ...lb, time, kind: ev.kind, source: ev.source, token: ev.token, deployer: ev.kind === "launch" ? ev.deployer : "",
       detail: JSON.stringify(ev, (_k, x) => (typeof x === "bigint" ? x.toString() : x)),
     });
-    const c = curvePool(ev); // hood.fun, Bags: the launch names the curve its trades happen on
+    const c = curvePool(ev); // hood.fun, Bags, Clink: the launch names the curve its trades happen on
     if (c) out.ev_pools.push({ ...lb, time, venue: "curve", pool: c.pool, token0: ev.token, token1: c.quote, fee: 0, tick_spacing: 0, hooks: "", source: ev.source });
   }
 }
