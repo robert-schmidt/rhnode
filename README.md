@@ -316,8 +316,8 @@ What the stack runs (all pinned in `compose.yaml` / `package.json`):
 | Redis | `redis:7.4-alpine` | the live block stream (pub/sub) |
 | Node.js | `node:26-slim` (runs `.ts` directly) | ingest, projector, promoter, l1proxy |
 | Nitro (profile `node`) | `offchainlabs/nitro-node:v3.12.2-5f02f3f` | own Robinhood Chain node |
-| Geth (profile `l1`) | `ethereum/client-go:v1.17.11` | own Ethereum execution node (history from the rollup's deployment block) |
-| Lighthouse (profile `l1`) | `sigp/lighthouse:v8.3.3` | own Ethereum beacon node, semi-supernode (serves blobs) |
+| Geth (profile `l1`) | `ethereum/client-go:v1.17.12` | own Ethereum execution node (history from the rollup's deployment block) |
+| Lighthouse (profile `l1`) | `sigp/lighthouse:v9.0.0` | own Ethereum beacon node, semi-supernode (serves blobs) |
 | npm | `@clickhouse/client`, `viem`, `redis`, `ws` | |
 
 ## Support
