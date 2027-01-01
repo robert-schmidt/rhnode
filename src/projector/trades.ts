@@ -14,7 +14,7 @@
 // eth unknown (written as 0; GET /v1/trades says null). agg_wallet_token sums priced trades only (migration 034).
 import { insert, inSpan, rows, span } from "../ch.ts";
 import { cfg } from "../config.ts";
-import { NATIVE_ETH, USDG, WETH } from "../chain/constants.ts";
+import { NATIVE_ETH, UNIV4_POOL_MANAGER, USDG, WETH } from "../chain/constants.ts";
 import { upstream } from "../chain/upstream.ts";
 import { bothLegs, onlySql, QUOTE_DECIMALS, type Leg, type Only, type Unpriced } from "./prices.ts";
 
@@ -165,20 +165,53 @@ export function tradesOfTx(signer: string, transfers: Transfer[], prices: Leg[],
 /** v4 hooks that keep a fee out of the money side of a swap. The pool logs the amount before it, so a sale was worth 1-6% more
  *  than it paid and a purchase cost less than it took (4 in 10 sales for ETH, 2027-01-01). Each tells its fee in a log of its own;
  *  currency: the data word that names the coin (none: ETH), fee: the words that add up to it. Only these contracts, each checked
- *  against what moved (raw_traces): any pool's hook can log what it likes. ponytail: a list; trade-check finds the next one. */
+ *  against what moved (raw_traces): any pool's hook can log what it likes. ponytail: a list, for fees paid out in ETH, which no
+ *  log but the hook's tells; every other hook's fee is read from what the pool manager gave it (hookTook). trade-check finds the next. */
 export const HOOK_FEES: Record<string, { topic: string; pool: boolean; currency?: number; fee: number[] }> = {
   "0xe5e702641ea86f4ae6cc3cdaed2b886f976be044": { topic: "0xc532c43b3423e14ef72748f1c8291238829ca0af8ba9b67975ad1483485a4b4d", pool: true, currency: 0, fee: [1, 2] }, // Pons
   "0xb496109611aafb4f4b3792fff19f7bc80e5d65cc": { topic: "0xc532c43b3423e14ef72748f1c8291238829ca0af8ba9b67975ad1483485a4b4d", pool: true, currency: 0, fee: [1, 2] },
   "0x15e5e7206c661a1e881f5cd33a94eaf2328fa8cc": { topic: "0x7edb776720525c439f21754273aa041d1d10d0df5bb888af96f08ce359b373cb", pool: true, currency: 0, fee: [1] },
   "0x0af57f62982d03066ef917acad87f771c06528ec": { topic: "0x639358c9dfe96c6ea2ec519dc28116a00338fb17bf39881403037495072376ce", pool: true, fee: [2, 3, 4] },
-  "0xb17f8f2028325be1ec3e2157e215c4107eae9fec": { topic: "0x68007815d9d398485be662c351b4cdcf4c613f5e29d03eecc6ef2e0a74eabf2e", pool: false, currency: 0, fee: [1] },
+  ...Object.fromEntries(["0xb17f8f2028325be1ec3e2157e215c4107eae9fec", "0xf1ee073811b14359d850825e48d200483200edcd", "0x556fe94482d09c3c6eded0f3829207b4110b2dcd"]
+    .map((h) => [h, { topic: "0x68007815d9d398485be662c351b4cdcf4c613f5e29d03eecc6ef2e0a74eabf2e", pool: false, currency: 0, fee: [1] }])),
 };
 export type FeeLog = { log_index: number; address: string; topic1: string; data: string };
 
-/** PURE. The tx's legs at what the trader got or gave, the hooks' fees (HOOK_FEES) taken into account. A fee belongs to the nearest
- *  swap of its pool against its coin that has none yet: some hooks log it before the swap, some after. */
-export function afterFees<L extends Leg & { pool: string; quote_delta: string }>(legs: L[], logs: FeeLog[]): L[] {
+/** The v4 pool manager's ERC-6909 Transfer: a credit it keeps for someone (from nobody: given, to nobody: paid out or used). */
+export const CLAIM = "0x1b3d7edb2e9c0b0e7c525b20aaaef0f5940d2ed71663c7d39266ecafac728859";
+/** Hooks that have the manager pay their fee to other contracts of theirs, and the log they write right after: all it paid out since the swap. */
+export const PAYS_OUT: Record<string, string> = { "0x4e3468951d49f2eea976ed0d6e75ffcb44a9a544": "0x1d9f7b5e" }; // four receivers seen in 60,000 blocks (2027-01-01)
+/** What the v4 pool manager gave (amount > 0) or got back. */
+export type Moved = { log_index: number; who: string; coin: string; amount: bigint };
+
+/** PURE. The fee each leg's hook kept out of the money side, by the leg's place: what the manager gave the pool's hook in that coin, less
+ *  what came back, each movement with the nearest swap of a pool of that hook. Facts of the manager and the coin, so no hook can make one up.
+ *  Without it a sale was 1-3% above what it paid at ~2% of the hooks' sales (2027-01-01). ends: the PAYS_OUT hooks' logs. */
+export function hookTook(legs: { log_index: number; pool: string; quote: string }[], hooks: Map<string, string>, moves: Moved[], ends: { log_index: number; address: string }[]): Map<number, bigint> {
+  const took = new Map<number, bigint>();
+  const end = legs.map((l) => (PAYS_OUT[hooks.get(l.pool) ?? ""] ? ends.find((e) => e.address === hooks.get(l.pool) && e.log_index > l.log_index)?.log_index ?? 0 : 0));
+  for (const m of moves) {
+    const far = (i: number) => Math.abs(legs[i].log_index - m.log_index);
+    const i = legs.flatMap((l, j) => {
+      const h = hooks.get(l.pool);
+      return h && !HOOK_FEES[h] && l.quote === m.coin && (PAYS_OUT[h] ? m.log_index > l.log_index && m.log_index < end[j] : m.who === h) ? [j] : [];
+    }).sort((a, b) => far(a) - far(b))[0];
+    if (i !== undefined) took.set(i, (took.get(i) ?? 0n) + m.amount);
+  }
+  return took;
+}
+
+/** PURE. The tx's legs at what the trader got or gave, the hooks' fees (HOOK_FEES' logs, and took: hookTook) taken into account. A logged
+ *  fee belongs to the nearest swap of its pool against its coin that has none yet: some hooks log it before the swap, some after. */
+export function afterFees<L extends Leg & { pool: string; quote_delta: string }>(legs: L[], logs: FeeLog[], took = new Map<number, bigint>()): L[] {
   const out = [...legs], taken = new Set<number>();
+  const less = (i: number, fee: number) => {
+    const l = legs[i], share = fee / Math.abs(Number(l.quote_delta));
+    if (!(share > 0 && share < 0.5)) return;
+    const k = BigInt(l.token_delta) < 0n ? 1 - share : 1 + share;
+    out[i] = { ...l, usd: l.usd === null ? null : l.usd * k, quote_amount: l.quote_amount * k };
+  };
+  for (const [i, fee] of took) less(i, Number(fee));
   for (const f of logs) {
     const h = HOOK_FEES[f.address], word = (i: number) => f.data.slice(2 + 64 * i, 66 + 64 * i);
     if (!h || f.data.length < 2 + 64 * (Math.max(...h.fee) + 1)) continue;
@@ -187,12 +220,19 @@ export function afterFees<L extends Leg & { pool: string; quote_delta: string }>
     const i = legs.flatMap((l, j) => (!taken.has(j) && l.quote === coin && (h.pool ? l.pool === f.topic1 : l.pool.length === 66) ? [j] : [])).sort((a, b) => far(a) - far(b))[0];
     if (i === undefined) continue;
     taken.add(i);
-    const l = legs[i], share = fee / Math.abs(Number(l.quote_delta));
-    if (!(share > 0 && share < 0.5)) continue;
-    const k = BigInt(l.token_delta) < 0n ? 1 - share : 1 + share;
-    out[i] = { ...l, usd: l.usd === null ? null : l.usd * k, quote_amount: l.quote_amount * k };
+    less(i, fee);
   }
   return out;
+}
+
+const hookOf = new Map<string, string>(); // never changes; "" = none. ponytail: grows with the pools that trade (~100 bytes each), cleared at 500,000
+/** The hook of each v4 pool that has one. */
+async function hooksOf(pools: string[]): Promise<Map<string, string>> {
+  if (hookOf.size > 500_000) hookOf.clear();
+  const ask = [...new Set(pools)].filter((p) => p.length === 66 && !hookOf.has(p));
+  for (let i = 0; i < ask.length; i += 1_000)
+    for (const p of await rows<{ pool: string; hooks: string }>("SELECT pool, hooks FROM pools FINAL PREWHERE pool IN {p:Array(String)}", { p: ask.slice(i, i + 1_000) })) hookOf.set(p.pool, p.hooks === ZERO ? "" : p.hooks);
+  return new Map(pools.flatMap((p) => (hookOf.get(p) ? [[p, hookOf.get(p)!]] : [])));
 }
 
 /** Services that buy a coin with their own money for a wallet that paid them elsewhere; its trade gets via "for:<contract>".
@@ -263,14 +303,27 @@ export async function tradesIn(from: number, to: number, o?: Only, unpriced: Unp
   const transfers = byTx(await rows<Transfer & { tx_hash: string }>(
     `SELECT tx_hash, log_index, token, \`from\`, \`to\`, toString(amount) AS amount FROM ev_transfers WHERE standard = 'erc20' AND sign = 1 AND ${inRange}`, r));
   // the logs that say who acted (userOps) and what the hooks kept, in one read
-  const logs = await rows<FeeLog & { tx_hash: string; sender: string }>(
-    `SELECT tx_hash, log_index, address, topic1, if(topic0 = {uoe:String}, concat('0x', substring(topic2, 27)), '') AS sender, if(topic0 = {uoe:String}, '', data) AS data
-     FROM raw_logs WHERE (topic0 = {uoe:String} OR (address IN {hooks:Array(String)} AND topic0 IN {fees:Array(String)})) AND sign = 1 AND ${inRange} ORDER BY log_index`,
-    { ...r, uoe: USER_OP_EVENT, hooks: Object.keys(HOOK_FEES), fees: [...new Set(Object.values(HOOK_FEES).map((h) => h.topic))] });
-  const ops = byTx(logs.filter((l) => l.sender)), fees = byTx(logs.filter((l) => !l.sender));
+  const logs = await rows<FeeLog & { tx_hash: string; sender: string; claim: number; topic2: string; topic3: string }>(
+    `SELECT tx_hash, log_index, address, topic1, topic2, topic3, if(topic0 = {uoe:String}, concat('0x', substring(topic2, 27)), '') AS sender, topic0 = {claim:String} AS claim, if(topic0 = {uoe:String}, '', data) AS data
+     FROM raw_logs WHERE (topic0 = {uoe:String} OR (address IN {hooks:Array(String)} AND topic0 IN {fees:Array(String)}) OR (address = {v4:String} AND topic0 = {claim:String})
+       OR (address IN {out:Array(String)} AND substring(topic0, 1, 10) IN {ends:Array(String)})) AND sign = 1 AND ${inRange} ORDER BY log_index`,
+    { ...r, uoe: USER_OP_EVENT, hooks: Object.keys(HOOK_FEES), fees: [...new Set(Object.values(HOOK_FEES).map((h) => h.topic))], v4: UNIV4_POOL_MANAGER, claim: CLAIM, out: Object.keys(PAYS_OUT), ends: Object.values(PAYS_OUT) });
+  const ops = byTx(logs.filter((l) => l.sender)), fees = byTx(logs.filter((l) => !l.sender && !l.claim)), claims = byTx(logs.filter((l) => l.claim));
   const swaps = byTx(await rows<Leg & { tx_hash: string; pool: string; quote_delta: string; eth_usd: number }>(
     `SELECT tx_hash, log_index, pool, token, quote, toString(token_delta) AS token_delta, toString(quote_delta) AS quote_delta, usd, quote_amount, eth_usd FROM ev_prices WHERE sign = 1 AND ${inRange}`, r));
-  for (const [h, f] of fees) if (swaps.has(h)) swaps.set(h, afterFees(swaps.get(h)!, f));
+  const hooks = await hooksOf([...swaps.values()].flat().map((l) => l.pool)), who = (t: string) => `0x${t.slice(26)}`;
+  for (const [h, legs] of swaps) {
+    const f = fees.get(h) ?? [], moves: Moved[] = [];
+    if (legs.some((l) => hooks.has(l.pool))) {
+      for (const t of transfers.get(h) ?? []) if (t.from === UNIV4_POOL_MANAGER || t.to === UNIV4_POOL_MANAGER)
+        moves.push(t.from === UNIV4_POOL_MANAGER ? { log_index: t.log_index, who: t.to, coin: t.token, amount: BigInt(t.amount) } : { log_index: t.log_index, who: t.from, coin: t.token, amount: -BigInt(t.amount) });
+      for (const c of claims.get(h) ?? []) { // given to or taken from a holder; one passed on to another holder stays out of the trader's hands
+        const given = who(c.topic1) === ZERO;
+        if (given || who(c.topic2) === ZERO) moves.push({ log_index: c.log_index, who: who(given ? c.topic2 : c.topic1), coin: who(c.topic3), amount: BigInt(`0x${c.data.slice(66, 130)}`) * (given ? 1n : -1n) });
+      }
+    }
+    if (f.length || moves.length) swaps.set(h, afterFees(legs, f, hookTook(legs, hooks, moves, f)));
+  }
   const prices = byTx([...[...swaps.values()].flat().flatMap(bothLegs), ...unpriced]);
   for (const [h, legs] of prices) if (legs.some((l) => !(l.quote in QUOTE_DECIMALS))) prices.set(h, throughLegs(legs));
   const back = [...prices].filter(([, legs]) => twoWay(legs)).map(([h]) => h);

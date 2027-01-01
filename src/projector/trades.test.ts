@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { afterFees, boughtFor, fillValue, makerLegs, short, throughLegs, tradesOfTx, withMakers, operated } from "./trades.ts";
+import { afterFees, boughtFor, fillValue, hookTook, makerLegs, short, throughLegs, tradesOfTx, withMakers, operated } from "./trades.ts";
 import { bothLegs, unpricedLegs } from "./prices.ts";
 import { USDG, WETH } from "../chain/constants.ts";
 
@@ -180,6 +180,25 @@ test("a hook's fee on the money side: a sale is worth what is left of it, a purc
   assert.deepEqual(usd(afterFees([leg(1, -5n, 1000n, 100), leg(3, -5n, 1000n, 100)], [fee(2, PONS, w(0n, 10n, 0n)), fee(4, PONS, w(0n, 30n, 0n))])), [99, 97]); // each its own
   assert.deepEqual(usd(afterFees([leg(0, -5n, 9048n, 90.48)], [fee(9, NO_ID, w(0n, 530n), "")])), [85.18]);
   assert.deepEqual(usd(afterFees([leg(9, -5n, 7046n, 70.46)], [fee(13, FLAG, w(0n, 7046n, 106n, 42n, 28n, 0n))])), [68.7]);
+});
+
+test("hookTook: what the pool manager gave the pool's hook is a fee; what it paid others or the hook gave back is not", () => {
+  const P = `0x${"ab".repeat(32)}`, Q = `0x${"cd".repeat(32)}`, H = "0x3333333333333333333333333333333333333333", OUT = "0x4e3468951d49f2eea976ed0d6e75ffcb44a9a544", FEES = "0x00000000000000000000000000000000000000fe";
+  const leg = (log_index: number, pool = P, quote = USDG) => ({ log_index, pool, quote }), mv = (log_index: number, who: string, amount: bigint, coin = USDG) => ({ log_index, who, coin, amount });
+  const hooks = new Map([[P, H], [Q, OUT]]), took = (...a: Parameters<typeof hookTook>) => [...hookTook(...a)];
+  // 0x3fea2349…: $18.14 in the pool's log, 544,220 credited to the hook, $17.60 paid
+  assert.deepEqual(took([leg(5)], hooks, [mv(8, H, 544_220n), mv(9, ROUTER, 17_596_479n)], []), [[0, 544_220n]]);
+  // it also draws what it had saved up: the credit goes, the coin comes
+  assert.deepEqual(took([leg(5)], hooks, [mv(6, H, 10n), mv(7, H, -1_000n), mv(8, H, 1_000n)], []), [[0, 10n]]);
+  assert.deepEqual(took([leg(5), leg(20)], hooks, [mv(4, H, 1n), mv(21, H, 2n)], []), [[0, 1n], [1, 2n]]); // each with its swap, before or after it
+  assert.deepEqual(took([leg(5)], hooks, [mv(6, H, 10n, TOKEN)], []), []); // kept in the coin
+  assert.deepEqual(took([leg(5, POOL)], hooks, [mv(6, H, 10n)], []), []); // a pool without a hook
+  // 0x512c6874…: paid out to another contract, and one part in and out again, before the hook's log; the trader's part comes after it
+  assert.deepEqual(took([leg(10, Q)], hooks, [mv(11, FEES, 33n), mv(13, OUT, 33n), mv(15, OUT, -33n), mv(18, ROUTER, 3_291n)], [{ log_index: 17, address: OUT }]), [[0, 33n]]);
+  assert.deepEqual(took([leg(10, Q)], hooks, [mv(11, ROUTER, 3_291n)], []), []); // no log: nothing known
+  const sale = { log_index: 5, token: TOKEN, quote: USDG, token_delta: "-5", usd: 18.140699, quote_amount: 18.140699, pool: P, quote_delta: "18140699" };
+  assert.equal(+afterFees([sale], [], new Map([[0, 544_220n]]))[0].usd!.toFixed(6), 17.596479);
+  assert.equal(afterFees([sale], [], new Map([[0, 17_000_000n]]))[0].usd, 18.140699); // more than half: not a fee
 });
 
 test("boughtFor: a service's purchase is for the wallet that keeps the most of the coin, not the hook that took a fee nor one that passes it on", () => {
