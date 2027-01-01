@@ -1,6 +1,7 @@
 // Stored trades brought to today's rules (2027-01-01): a market maker's part of a split trade, and the second coin of a two-coin
-// swap. The blocks whose raw rows are still here (RAW_TTL_DAYS) are derived again with the projector's own tradesIn and compared
-// with ev_trades; only trades worth more now, and trades that were missing, are written. A correction is the old row with
+// swap; later that day the worth of coins that only passed through a wallet (lowered), operated wallets and makers' fills (added).
+// The blocks whose raw rows are still here (RAW_TTL_DAYS) are derived again with the projector's own tradesIn and compared
+// with ev_trades; trades worth more or less now by over 1%, and trades that were missing, are written. A correction is the old row with
 // sign -1 (keep 0) and the new one, as in relay-zero-fix.ts: agg_wallet_token takes the difference, kept_trades the last row.
 // A stored trade that the derivation doesn't give (its swaps had no price: tradesIn isn't told of those) is left alone; so are
 // Relay fills. Running it again finds nothing to do.
@@ -20,7 +21,7 @@ export function corrections(old: Old[], now: TradeRow[], kept: Set<string>): Tra
     const o = was.get(key(t));
     if (t.via === "relay" || !t.priced || !(t.usd > 0)) return [];
     if (!o) return [t];
-    if (o.n !== 1 || o.via !== t.via || o.side !== t.side || o.amount !== t.amount || t.usd <= o.usd * 1.01) return [];
+    if (o.n !== 1 || o.via !== t.via || o.side !== t.side || o.amount !== t.amount || Math.abs(t.usd - o.usd) <= 0.01 * Math.max(t.usd, o.usd)) return [];
     const { n: _, ...row } = o;
     return [{ ...row, keep: 0, sign: -1 }, { ...t, keep: t.keep || (kept.has(key(t)) ? 1 : 0) }];
   });
@@ -31,7 +32,7 @@ if (import.meta.main) {
   const skip = args[0] === "--skip" ? args.splice(0, 2)[1].toLowerCase() : "";
   const [lo, hi] = args.map(Number), W = 2_500;
   if (!(lo > 0 && hi > lo)) throw new Error("usage: trades-refill.ts [--dry] [--skip <token>] <from-block> <to-block>");
-  const sum = { ranges: 0, same: 0, raised: 0, raisedUsd: 0, added: 0, addedUsd: 0 }, top: { usd: number; what: string }[] = [], t0 = Date.now();
+  const sum = { ranges: 0, same: 0, raised: 0, raisedUsd: 0, lowered: 0, loweredUsd: 0, added: 0, addedUsd: 0 }, top: { usd: number; what: string }[] = [], t0 = Date.now();
   await workload.run("bulk", async () => {
     for (let from = lo; from < hi; from += W) {
       const to = Math.min(from + W, hi), r = { from, to, ...await span(from, to) };
@@ -45,13 +46,13 @@ if (import.meta.main) {
       const out = corrections(old, now, kept);
       for (const t of out) if (t.sign > 0) {
         const o = was.get(key(t)), d = t.usd - (o?.usd ?? 0);
-        if (o) { sum.raised++; sum.raisedUsd += d; } else { sum.added++; sum.addedUsd += d; }
-        top.push({ usd: d, what: `${t.tx_hash} ${t.side} ${t.token} ${Math.round(o?.usd ?? 0)} -> ${Math.round(t.usd)}${o ? "" : " (new)"}` });
+        if (o && d < 0) { sum.lowered++; sum.loweredUsd -= d; } else if (o) { sum.raised++; sum.raisedUsd += d; } else { sum.added++; sum.addedUsd += d; }
+        top.push({ usd: Math.abs(d), what: `${t.tx_hash} ${t.side} ${t.token} ${Math.round(o?.usd ?? 0)} -> ${Math.round(t.usd)}${o ? "" : " (new)"}` });
       }
       sum.same += now.length - out.filter((t) => t.sign > 0).length; sum.ranges++;
       if (top.length > 2_000) { top.sort((a, b) => b.usd - a.usd); top.length = 40; }
       if (!dry && out.length) await insert("ev_trades", out, `refill:${from}-${to}`);
-      if (sum.ranges % 50 === 0 || to === hi) console.log(JSON.stringify({ at: new Date().toISOString(), to, ...sum, raisedUsd: Math.round(sum.raisedUsd), addedUsd: Math.round(sum.addedUsd), s: Math.round((Date.now() - t0) / 1000) }));
+      if (sum.ranges % 50 === 0 || to === hi) console.log(JSON.stringify({ at: new Date().toISOString(), to, ...sum, raisedUsd: Math.round(sum.raisedUsd), loweredUsd: Math.round(sum.loweredUsd), addedUsd: Math.round(sum.addedUsd), s: Math.round((Date.now() - t0) / 1000) }));
     }
   });
   console.log(top.sort((a, b) => b.usd - a.usd).slice(0, 40).map((t) => t.what).join("\n"));

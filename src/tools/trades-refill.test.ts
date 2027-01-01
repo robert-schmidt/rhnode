@@ -10,8 +10,13 @@ test("a trade worth more now is taken back and written again; a missing one is a
     [{ ...row, keep: 0, sign: -1 }, { ...now, keep: 1 }, { ...row, token: "0xu", usd: 7 }]);
 });
 
-test("nothing for the same or a lower worth, an unknown one, a Relay fill, another amount, or a key stored twice", () => {
+test("nothing for the same worth within 1%, an unknown one, a Relay fill, another amount, or a key stored twice", () => {
   const o = { ...row, n: 1 }, k = new Set<string>();
-  for (const t of [row, { ...row, usd: 20 }, { ...row, usd: 0, priced: 0 }, { ...row, usd: 90, via: "relay" }, { ...row, usd: 90, amount: "-8" }]) assert.deepEqual(corrections([o], [t], k), []);
+  for (const t of [row, { ...row, usd: 25.8 }, { ...row, usd: 0, priced: 0 }, { ...row, usd: 90, via: "relay" }, { ...row, usd: 90, amount: "-8" }]) assert.deepEqual(corrections([o], [t], k), []);
   assert.deepEqual(corrections([{ ...o, n: 2 }], [{ ...row, usd: 90 }], k), []);
+});
+
+test("a coin that only passed through had the whole route's worth: taken back and written with its own", () => {
+  const now = { ...row, usd: 0.1 };
+  assert.deepEqual(corrections([{ ...row, n: 1 }], [now], new Set()), [{ ...row, keep: 0, sign: -1 }, now]);
 });
