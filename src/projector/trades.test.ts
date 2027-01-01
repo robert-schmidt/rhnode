@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fillValue, makerLegs, short, tradesOfTx, withMakers, operated } from "./trades.ts";
+import { fillValue, makerLegs, short, throughLegs, tradesOfTx, withMakers, operated } from "./trades.ts";
 import { bothLegs, unpricedLegs } from "./prices.ts";
 import { USDG, WETH } from "../chain/constants.ts";
 
@@ -91,6 +91,31 @@ test("a market maker's part of a split sale is valued by what it paid; routers, 
   // the swaps cover the sale already: a maker's leg is never added on top
   const full = [px(4, -900n, 40_000, USDG, 40_000)];
   assert.deepEqual(withMakers(tradesOfTx(A, xs, full, []), full, makers), full);
+});
+
+// 0x66ae9c81e2… (2026-12-03): part of the coins went to a maker for another coin, which a pool then bought for USDG
+test("a part of a sale that goes through another coin is worth what that coin made; one that stays with someone is worth nothing known", () => {
+  const MAKER = "0x00000000000000000000000000000000000000dd", MID = "0x00000000000000000000000000000000000000cc", POOL2 = "0x00000000000000000000000000000000000000bb";
+  const xs = [tr(1, TOKEN, A, ROUTER, 1000n), tr(2, TOKEN, ROUTER, POOL, 400n), tr(3, USDG, POOL, ROUTER, 10_145_000_000n), tr(5, TOKEN, ROUTER, MAKER, 600n), tr(6, MID, MAKER, ROUTER, 2_356n),
+    tr(7, MID, ROUTER, POOL2, 2_356n), tr(8, USDG, POOL2, ROUTER, 15_174_000_000n)];
+  const legs = [px(4, -400n, 10_145, USDG, 10_145), { ...px(9, -2_356n, 15_174, USDG, 15_174), token: MID }], before = tradesOfTx(A, xs, legs, []);
+  const priced = (ls: typeof legs) => throughLegs([...ls, ...makerLegs(xs, new Set([A, POOL, POOL2]), 3000)]).slice(ls.length).filter((l) => l.usd !== null);
+  assert.equal(before[0].usd, 10_145);
+  assert.equal(tradesOfTx(A, xs, withMakers(before, legs, priced(legs)), [])[0].usd, 25_319);
+  // only half of the other coin was sold, or its sale has no price: no worth is guessed
+  assert.deepEqual(priced([legs[0], { ...legs[1], token_delta: "-1178" }]), []);
+  assert.deepEqual(priced([legs[0], { ...legs[1], usd: null as never }]), []);
+  // a swap log of two coins without a price (0xbc348bd5f0…), and the same for a purchase
+  const two = (d: bigint) => [{ ...px(5, d * 600n, 0), quote: MID, usd: null }, { ...px(5, -d * 2_356n, 0), token: MID, quote: TOKEN, usd: null }, { ...px(9, d * 2_310n, 15_174), token: MID }];
+  for (const d of [-1n, 1n]) assert.equal(throughLegs(two(d))[0].usd, 15_174);
+});
+
+// 0xbfe99f385d… (2026-12-31): hook pools handed the coins on to another pool, and both logged them: $3,375 kept, $1,675 paid
+test("a sale whose pools hand the same coins on is worth them once; coins sold straight out of a pool position keep their full worth", () => {
+  const legs = [px(4, -1000n, 800), px(6, -1000n, 820)];
+  assert.equal(tradesOfTx(A, [tr(1, TOKEN, A, POOL, 1000n), tr(5, TOKEN, POOL, ROUTER, 1000n)], legs, [])[0].usd, 810);
+  assert.equal(tradesOfTx(A, [tr(1, TOKEN, A, POOL, 5n), tr(5, TOKEN, ROUTER, POOL, 2000n)], legs, [])[0].usd, 1620);
+  assert.equal(tradesOfTx(A, [tr(1, TOKEN, POOL, A, 1000n)], [px(4, 1500n, 900)], [])[0].usd, 900); // a purchase that lost a tax
 });
 
 test("a wallet that an app operates: the tx is sent to it by another account, and the sale is the wallet's", async () => {

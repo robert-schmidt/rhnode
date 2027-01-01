@@ -130,6 +130,16 @@ export function unpricedLegs(s: Swap & { log_index: number }): Leg[] {
     .map(([t, a, other]) => ({ log_index: s.log_index, token: t, quote: other, token_delta: flip(a).toString(), usd: null, quote_amount: 0 }));
 }
 
+/** The legs of the swaps in (from, to] that have no row in ev_prices: what derivePrices hands the projector, for a later rerun (tradesIn). */
+export async function unpricedIn(from: number, to: number): Promise<(Leg & { tx_hash: string })[]> {
+  const inR = `block > {from:UInt64} AND block <= {to:UInt64} AND ${inSpan()}`;
+  return (await rows<Swap & { log_index: number; tx_hash: string }>(
+    `SELECT s.log_index AS log_index, s.tx_hash AS tx_hash, s.venue AS venue, s.pool AS pool, toString(s.amount0) AS a0, toString(s.amount1) AS a1, p.token0 AS token0, p.token1 AS token1
+     FROM (SELECT * FROM ev_swaps WHERE ${inR} AND sign = 1 AND (block, log_index) NOT IN (SELECT block, log_index FROM ev_prices WHERE ${inR} AND sign = 1)) AS s
+     INNER JOIN (SELECT pool, token0, token1 FROM pools FINAL WHERE pool IN (SELECT pool FROM ev_swaps WHERE ${inR}) AND ok = 1) AS p ON p.pool = s.pool`,
+    { from, to, ...await span(from, to) })).flatMap((s) => unpricedLegs(s).map((l) => ({ ...l, tx_hash: s.tx_hash })));
+}
+
 /** PURE. A priced swap of two coins as both coins' legs: it is kept as one coin's price with the other as the quote, and a wallet
  *  that gave or took the quote coin traded it too (3,512 trades worth $548K in a day had no row for it, 2027-01-01). */
 export function bothLegs<L extends Leg & { quote_delta: string }>(l: L): L[] {
