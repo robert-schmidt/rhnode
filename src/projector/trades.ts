@@ -99,10 +99,15 @@ export function tradesOfTx(signer: string, transfers: Transfer[], prices: Leg[],
       const of = swaps.filter((p) => p.token === token), same = of.filter((p) => (BigInt(p.token_delta) > 0n) === delta > 0n);
       const valued = same.filter((p) => p.usd !== null);
       const priced = valued.length > 0; // only swaps the other way: worth unknown, never $0
+      // Swaps both ways: the coin passed through, and the wallet traded what was left of it, not all of it. A route that left
+      // 3,989 wei of NVDA was a purchase for $1,040, one that bought for $46.60 over nine swaps back and forth a $962 one
+      // (18,307 such trades, $3.7M in 14 days, 2027-01-01). So never more than what it moved at the dearest of its swaps.
+      const sum = valued.reduce((a, p) => a + p.usd!, 0), dearest = Math.max(...valued.map((p) => p.usd! / Number(size(BigInt(p.token_delta)))));
+      const k = same.length < of.length && sum > 0 ? Math.min(1, (dearest * Number(size(delta))) / sum) : 1;
       out.push({
         wallet: seg.actor, token, amount: delta, via: seg.via,
-        usd: priced ? valued.reduce((a, p) => a + p.usd!, 0) : null,
-        eth: priced ? valued.filter((p) => p.quote === WETH || p.quote === NATIVE_ETH).reduce((a, p) => a + p.quote_amount, 0) : null,
+        usd: priced ? k * sum : null,
+        eth: priced ? k * valued.filter((p) => p.quote === WETH || p.quote === NATIVE_ETH).reduce((a, p) => a + p.quote_amount, 0) : null,
       });
     }
   }

@@ -103,3 +103,15 @@ test("a wallet that an app operates: the tx is sent to it by another account, an
   assert.deepEqual([...await operated([A, POOL, A], code)], [A]); // a bot's contract is no wallet
   await operated([A, POOL], code); assert.equal(asked, 2); // known from then on
 });
+
+test("a coin that only passed through the wallet: what is left of it has its own worth, not the whole route's", () => {
+  const MU = "0x2222222222222222222222222222222222222222", mu = (at: number, d: bigint, usd: number) => ({ ...px(at, d, usd, USDG, usd), token: MU });
+  const xs = [tr(1, USDG, A, POOL, 1000n), tr(2, MU, POOL, A, 10_000n), tr(4, MU, A, ROUTER, 9_999n), tr(5, TOKEN, ROUTER, A, 500n)];
+  const legs = [mu(3, 10_000n, 1000), mu(6, -9_999n, 999.9), px(6, 500n, 999.9, USDG, 999.9)];
+  const t = tradesOfTx(A, xs, legs, []);
+  assert.deepEqual(t.map((x) => [x.token, x.amount, Math.round(x.usd! * 10) / 10]), [[MU, 1n, 0.1], [TOKEN, 500n, 999.9]]);
+  // most of it came and went at a twentieth of the price: what stayed is what the dear swap bought
+  assert.equal(tradesOfTx(A, [tr(1, TOKEN, POOL, A, 2000n), tr(3, TOKEN, A, POOL, 1900n)], [px(2, 100n, 960), px(2, 1900n, 1), px(4, -1900n, 1)], [])[0].usd, 960);
+  // one way only, a transfer tax took part of it: the whole price was paid for what arrived
+  assert.equal(tradesOfTx(A, [tr(1, TOKEN, POOL, A, 90n)], [px(2, 100n, 50)], [])[0].usd, 50);
+});
