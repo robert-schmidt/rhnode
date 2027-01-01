@@ -135,7 +135,8 @@ async function build(up: Up, t: string, blocks: number, n: number, minutes: numb
   // overflowed the stack on 2026-12-12 13:26)
   let from = launch ? Number(launch.block) : pools.length ? pools.reduce((m, p) => Math.min(m, Number(p.created_block)), Infinity) : 0, source = launch ? launch.source : "pool";
   if (!from) {
-    const [m] = await rows<{ b: string }>("SELECT toString(min(block)) AS b FROM kept_transfers WHERE token = {t:String} AND `from` = {z:String}", { t, z: ZERO });
+    // in key order, so it stops at the first mint: min(block) read all 595M of WETH's transfers, 15 s (2027-01-01)
+    const [m] = await rows<{ b: string }>("SELECT toString(block) AS b FROM kept_transfers WHERE token = {t:String} AND `from` = {z:String} ORDER BY token, kept_transfers.block LIMIT 1 SETTINGS max_threads = 2", { t, z: ZERO });
     from = Number(m?.b ?? 0); source = "mint";
   }
   if (!from) return { status: 404, body: { error: "no launch, pool or mint of this token is indexed" } };
