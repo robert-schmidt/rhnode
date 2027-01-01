@@ -119,3 +119,14 @@ test("a coin that only passed through the wallet: what is left of it has its own
   // one way only, a transfer tax took part of it: the whole price was paid for what arrived
   assert.equal(tradesOfTx(A, [tr(1, TOKEN, POOL, A, 90n)], [px(2, 100n, 50)], [])[0].usd, 50);
 });
+
+test("the same coins through a second pool of the pool's own, and a burn next to a mint, add nothing to the worth", () => {
+  const own = { ...px(3, -100n, 50) }, second = { ...px(5, -100n, 52), second: true as const }, sale = [tr(1, TOKEN, A, POOL, 100n)];
+  assert.equal(tradesOfTx(A, sale, [own, second], [])[0].usd, 50);
+  assert.equal(tradesOfTx(A, sale, [second], [])[0].usd, 52); // no swap of its own: the two-coin one tells
+  assert.equal(tradesOfTx(A, sale, [{ ...px(3, -40n, 20) }, { ...px(5, -60n, 31), second: true as const }], [])[0].usd, 51); // a part each
+  const Z = "0x0000000000000000000000000000000000000000";
+  assert.deepEqual(makerLegs([tr(1, TOKEN, A, Z, 10n), tr(2, USDG, Z, A, 9_000_000n)], new Set([A]), 2000), []);
+  // the pool's log says ten times what moved
+  assert.equal(tradesOfTx(A, [tr(1, TOKEN, POOL, A, 10n)], [px(2, 100n, 3740)], [])[0].usd, 374);
+});

@@ -18,6 +18,7 @@ import { NATIVE_ETH, USDG, WETH } from "../chain/constants.ts";
 import { upstream } from "../chain/upstream.ts";
 import { bothLegs, onlySql, type Leg, type Only } from "./prices.ts";
 
+const ZERO = "0x0000000000000000000000000000000000000000";
 export const USER_OP_EVENT = "0x49628fd1471006c1482da88028e9ce4dbb080b815c9b0344d39e5a8e6ec1419f";
 
 type Transfer = { log_index: number; token: string; from: string; to: string; amount: string };
@@ -43,7 +44,7 @@ export function fillValue(f: { token: string; amount: string; usdg_in: string; w
 export function makerLegs(transfers: Transfer[], known: Set<string>, ethUsd: number): Leg[] {
   const net = new Map<string, Map<string, { n: bigint; at: number }>>();
   for (const t of transfers) for (const [who, d] of [[t.to, BigInt(t.amount)], [t.from, -BigInt(t.amount)]] as const) {
-    if (known.has(who)) continue;
+    if (known.has(who) || who === ZERO) continue; // minted and burned in one tx: no one's trade
     const m = net.get(who) ?? net.set(who, new Map()).get(who)!;
     m.set(t.token, { n: (m.get(t.token)?.n ?? 0n) + d, at: t.log_index });
   }
@@ -96,7 +97,11 @@ export function tradesOfTx(signer: string, transfers: Transfer[], prices: Leg[],
       }
       if (delta === 0n) continue;
       // Value: the priced swaps of this token in this segment that went the same way as the wallet's balance.
-      const of = swaps.filter((p) => p.token === token), same = of.filter((p) => (BigInt(p.token_delta) > 0n) === delta > 0n);
+      const of = swaps.filter((p) => p.token === token), way = of.filter((p) => (BigInt(p.token_delta) > 0n) === delta > 0n);
+      // A swap against another coin counts only while all of them together don't exceed what the wallet moved: pools that
+      // pass the same coins through a second one of their own made a $594 sale $1,274 (a tenth of the raised trades, 2027-01-01).
+      const sum0 = (ls: Leg[]) => ls.reduce((a, p) => a + size(BigInt(p.token_delta)), 0n), first = way.filter((p) => !p.second);
+      const same = first.length && sum0(way) * 100n > size(delta) * 103n ? first : way;
       const valued = same.filter((p) => p.usd !== null);
       const priced = valued.length > 0; // only swaps the other way: worth unknown, never $0
       // Swaps both ways: the coin passed through, and the wallet traded what was left of it, not all of it. A route that left
@@ -106,10 +111,13 @@ export function tradesOfTx(signer: string, transfers: Transfer[], prices: Leg[],
       // wallet paid the full price for what arrived (62,000 purchases in 14 days, 1-3% each). The hook calls that swap itself, a
       // route makes all of its own: the payments agree in 4,105 of 4,122. A fee leaves the wallet most of it, too: routes and
       // liquidity deposits that use several contracts leave a speck.
-      const most = delta > 0n && 2n * delta > same.reduce((a, p) => a + BigInt(p.token_delta), 0n);
-      const back = of.filter((p) => !same.includes(p) && (!most || !p.sender || same.some((s) => s.sender === p.sender)));
+      const most = delta > 0n && 2n * delta > sum0(same);
+      const back = of.filter((p) => !way.includes(p) && (!most || !p.sender || same.some((s) => s.sender === p.sender)));
       const sum = valued.reduce((a, p) => a + p.usd!, 0), dearest = Math.max(...valued.map((p) => p.usd! / Number(size(BigInt(p.token_delta)))));
-      const k = back.length && sum > 0 ? Math.min(1, (dearest * Number(size(delta))) / sum) : 1;
+      // A v4 hook can settle a part of the swap its pool logs (STATICS: 10 times what moved): no more than the coins that moved.
+      const seen = transfers.reduce((a, t) => a + (inSeg(t) && t.token === token ? BigInt(t.amount) : 0n), 0n), logged = sum0(same);
+      const real = logged > 2n * seen ? Number(seen) / Number(logged) : 1; // a transfer tax takes less than half
+      const k = Math.min(real, back.length && sum > 0 ? Math.min(1, (dearest * Number(size(delta))) / sum) : 1);
       out.push({
         wallet: seg.actor, token, amount: delta, via: seg.via,
         usd: priced ? k * sum : null,

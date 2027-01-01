@@ -118,8 +118,8 @@ export function unpaid<S extends Swap & Tx & { verified: number; factory: string
 const PAID_VENUES = ["v2", "v3", "omm"]; // v4 and curves: only their own manager's / launchpad's logs are decoded
 
 /** A swap's token side for the trades: usd null when it has no price. */
-/** sender: who called the swap, where tradesOfTx needs it (a tx that swaps a token both ways). */
-export type Leg = { log_index: number; token: string; quote: string; token_delta: string; usd: number | null; quote_amount: number; sender?: string };
+/** sender: who called the swap, where tradesOfTx needs it (a tx that swaps a token both ways). second: bothLegs made it of the quote coin. */
+export type Leg = { log_index: number; token: string; quote: string; token_delta: string; usd: number | null; quote_amount: number; sender?: string; second?: true };
 
 /** PURE. The legs of a swap that priceSwap left without a price: each side that isn't a quote asset, trader-side delta,
  *  no worth. A WETH/ETH pool (both sides quote assets) has none. */
@@ -134,7 +134,7 @@ export function unpricedLegs(s: Swap & { log_index: number }): Leg[] {
  *  that gave or took the quote coin traded it too (3,512 trades worth $548K in a day had no row for it, 2027-01-01). */
 export function bothLegs<L extends Leg & { quote_delta: string }>(l: L): L[] {
   return l.quote in QUOTE_DECIMALS || BigInt(l.quote_delta) === 0n ? [l]
-    : [l, { ...l, token: l.quote, quote: l.token, token_delta: l.quote_delta, quote_delta: l.token_delta, quote_amount: 0 }];
+    : [l, { ...l, token: l.quote, quote: l.token, token_delta: l.quote_delta, quote_delta: l.token_delta, quote_amount: 0, second: true as const }];
 }
 
 let ethUsd: number | null = null;
