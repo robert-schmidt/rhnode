@@ -10,6 +10,7 @@
 // `node src/tools/trades-refill.ts [--dry] [--skip <token>] <from-block> <to-block>` (from excluded); a line per 50 ranges.
 import { cfg } from "../config.ts";
 import { insert, inSpan, rows, span, workload } from "../ch.ts";
+import { unpricedIn } from "../projector/prices.ts";
 import { tradesIn, type TradeRow } from "../projector/trades.ts";
 
 type Old = TradeRow & { n: number };
@@ -40,7 +41,7 @@ if (import.meta.main) {
     if (!first || first.t < t0 / 1000 - cfg.rawTtlDays * 86_400 + 1_800) throw new Error(`block ${lo} is within half an hour of ev_trades' ${cfg.rawTtlDays} days, or past them`);
     for (let from = lo; from < hi; from += W) {
       const to = Math.min(from + W, hi), r = { from, to, ...await span(from, to) };
-      const now = (await tradesIn(from, to)).filter((t) => t.token !== skip);
+      const now = (await tradesIn(from, to, undefined, await unpricedIn(from, to))).filter((t) => t.token !== skip);
       const old = await rows<Old>(`SELECT toString(block) AS block, tx_index, tx_hash, any(time) AS time, wallet, token, any(side) AS side, toString(any(amount)) AS amount,
           sum(t.usd * sign) AS usd, sum(t.eth * sign) AS eth, toUInt8(sum(t.priced * sign)) AS priced, any(via) AS via, max(t.keep) AS keep, toInt32(sum(sign)) AS n
         FROM ev_trades AS t WHERE t.block > {from:UInt64} AND t.block <= {to:UInt64} AND ${inSpan("t.time")} GROUP BY block, tx_index, tx_hash, wallet, token HAVING n != 0`, r);
