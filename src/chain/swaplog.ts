@@ -12,7 +12,7 @@
 // reads, with a test. v2 has no signed amounts, so its in/out pairs are stored
 // as in − out per token.
 import { toEventSelector } from "viem";
-import { CLINK_CURVE, FLAP_PORTAL, HOODFUN_LAUNCHPAD, clinkCurveId, flapCurveId } from "./constants.ts";
+import { CLINK_CURVE, FLAP_PORTAL, HOODFUN_LAUNCHPAD, clinkCurveId, flapCurveId, makerPoolId } from "./constants.ts";
 
 export const SWAP_V2 = toEventSelector("Swap(address,uint256,uint256,uint256,uint256,address)");
 export const SWAP_V3 = toEventSelector("Swap(address,address,int256,int256,uint160,uint128,int24)");
@@ -72,6 +72,13 @@ const CLINK_Y = 16e27 / 15, CLINK_MIN = 1_000_000n;
 // pool-side like v3's (MetricOmmPool.sol on Sourcify; checked against the Transfer legs of 0x88492ce2…, 2026-10-31).
 // No price word: its price is the execution price, as v2's.
 export const SWAP_METRIC = toEventSelector("Swap(address,address,uint256,uint256,uint256)");
+
+// A market maker whose router logs each fill (found 2027-01-01 through sales we had no row for; $4-6M a weekday since
+// 2026-12-21, 42 tokens in one contract, 0x6f2ae764…, and nine small ones): (sender, tokenIn, tokenOut indexed; amountIn,
+// amountOut, recipient). Unverified, so the event's name is unknown and the topic is written out; its fields checked against
+// the Transfers of all 3,706 fills of a day: one vault took exactly amountIn and gave exactly amountOut. The vault is not the
+// contract that logs (prices.ts unpaid). One contract trades many pairs, so its pools are ids: makerPoolId.
+export const SWAP_MAKER = "0x1eeaa4acf3c225a4033105c2647625dbb298dec93b14e16253c4231e26c02b1d";
 
 export type SwapLog = {
   /** curve: amounts are curve-side in − out like v2, amount0 the token and amount1 the pair token (its pools row). */
@@ -135,6 +142,15 @@ export function decodeSwap(log: { address: string; topics: string[]; data: strin
       return {
         venue: "omm", pool: log.address.toLowerCase(), sender: addr(log.topics[1]), recipient: addr(log.topics[2]),
         amount0: i128(d >> 128n), amount1: i128(d & M), sqrtPriceX96: null, liquidity: null, tick: null, fee: null,
+      };
+    }
+    if (t0 === SWAP_MAKER) {
+      if (hex.length < 64 * 3 || log.topics.length < 4) return null;
+      const i = addr(log.topics[2]), o = addr(log.topics[3]), paid = uint(word(hex, 0)), got = uint(word(hex, 1)), first = i < o;
+      if (i === o) return null;
+      return {
+        venue: "omm", pool: makerPoolId(log.address, i, o), sender: addr(log.topics[1]), recipient: "0x" + word(hex, 2).slice(24).toLowerCase(),
+        amount0: first ? paid : -got, amount1: first ? -got : paid, sqrtPriceX96: null, liquidity: null, tick: null, fee: null,
       };
     }
     if (t0 === PONS_CURVE_BUY || t0 === PONS_CURVE_SELL) {

@@ -1,6 +1,8 @@
 // Robinhood Chain constants. Every address carries its provenance — where it
 // was verified and when (docs/providers.md holds the full trail). NOTHING in
 // this file is inferred from another chain.
+import { keccak256 } from "viem";
+
 export const CHAIN_ID = 4663;
 
 export const PUBLIC_RPC = "https://rpc.mainnet.chain.robinhood.com"; // official docs; rate-limited, no WS
@@ -73,6 +75,11 @@ export const CLINK_V3_FACTORY = "0xd3d4437df9d9a5053ca21c644895c28d3d4db2a8";
 export const clinkCurveId = (token: string) => token.toLowerCase() + "0".repeat(24);
 /** The token of a Clink curve id, null for anything else. */
 export const clinkCurveToken = (pool: string) => (pool.length === 66 && pool.endsWith("0".repeat(24)) ? pool.slice(0, 42) : null);
+
+/** A maker's pair (swaplog.ts SWAP_MAKER): its contract trades many, so the pool is a hash of it and the two tokens. */
+export const makerPoolId = (maker: string, a: string, b: string) => keccak256(`0x${[maker.toLowerCase(), ...[a.toLowerCase(), b.toLowerCase()].sort()].map((x) => x.slice(2)).join("")}`);
+/** Its rows have venue 'omm', as Metric's pools do; those are contracts, 42 characters. */
+export const isMakerPool = (p: { venue: string; pool: string }) => p.venue === "omm" && p.pool.length === 66;
 
 /** Every launchpad/factory address we know — protocol custody, never a
  *  stakeholder. One list so the scanner and read-path exclusions agree. */

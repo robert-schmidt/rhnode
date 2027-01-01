@@ -3,8 +3,8 @@
 // the sign-extension is the part that is easy to get silently wrong.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { decodeSwap, SWAP_V2, SWAP_V3, SWAP_V4, SWAP_PANCAKE_V3, SWAP_METRIC, PONS_CURVE_BUY, PONS_CURVE_SELL, FLAP_BUY, FLAP_SELL, HOODFUN_TRADE, BAGS_BUY, BAGS_SELL, CLINK_TRADE } from "./swaplog.ts";
-import { CLINK_CURVE, FLAP_PORTAL, HOODFUN_LAUNCHPAD, clinkCurveId, clinkCurveToken, flapCurveId, flapCurveToken } from "./constants.ts";
+import { decodeSwap, SWAP_V2, SWAP_V3, SWAP_V4, SWAP_PANCAKE_V3, SWAP_MAKER, SWAP_METRIC, PONS_CURVE_BUY, PONS_CURVE_SELL, FLAP_BUY, FLAP_SELL, HOODFUN_TRADE, BAGS_BUY, BAGS_SELL, CLINK_TRADE } from "./swaplog.ts";
+import { CLINK_CURVE, FLAP_PORTAL, HOODFUN_LAUNCHPAD, clinkCurveId, clinkCurveToken, flapCurveId, flapCurveToken, isMakerPool, makerPoolId } from "./constants.ts";
 
 const w = (n: bigint) => (n < 0n ? (1n << 256n) + n : n).toString(16).padStart(64, "0");
 const topicAddr = (a: string) => "0x" + a.slice(2).padStart(64, "0");
@@ -150,4 +150,15 @@ test("Clink curve: a buy, a sell to another wallet and the buy that sells it out
   assert.equal(decodeSwap(log([0n, 100n, 10n ** 24n, 1n, 3n, 0n]))!.sqrtPriceX96, null);
   assert.equal(decodeSwap(log([1n, 100n, 10n ** 18n, 1n, 100n, 10n ** 18n]))!.sqrtPriceX96, null);
   assert.equal(decodeSwap(log(buy, A, POOL)), null); // only the contract's own log
+});
+
+test("decodeSwap maker: a fill of 2,000 USDG for 14.7 USO (0xf28fe1db…, its Transfers say the same); the pool is the pair", () => {
+  const MAKER = "0x6f2ae7645a84b8f6fa27f4262919e5075864d8b8", USDG = "0x5fc5360d0400a0fd4f2af552add042d716f1d168", USO = "0xa30fa36db767ad9ed3f7a60fc79526fb4d56d344", SENDER = "0x0baa5c5de5ecfa2bc654abb829d60adbd0ea172a";
+  const log = { address: MAKER, topics: [SWAP_MAKER, topicAddr(SENDER), topicAddr(USDG), topicAddr(USO)], data: "0x" + w(2000000000n) + w(0xcc035a3435f0fd20n) + w(BigInt(SENDER)) };
+  const s = decodeSwap(log)!, back = decodeSwap({ ...log, topics: [SWAP_MAKER, topicAddr(SENDER), topicAddr(USO), topicAddr(USDG)] })!;
+  assert.deepEqual([s.venue, s.recipient, s.amount0, s.amount1], ["omm", SENDER, 2000000000n, -14700692788957216032n]); // USDG sorts first
+  assert.deepEqual([back.pool, back.amount0, back.amount1], [s.pool, -14700692788957216032n, 2000000000n]); // the other way: the same pool
+  assert.ok(isMakerPool(s) && s.pool === makerPoolId(MAKER, USO, USDG) && s.pool !== makerPoolId(POOL, USO, USDG) && !flapCurveToken(s.pool) && !clinkCurveToken(s.pool));
+  assert.equal(isMakerPool({ venue: "omm", pool: MAKER }), false); // a Metric pool is a contract
+  assert.equal(decodeSwap({ ...log, topics: log.topics.slice(0, 3) }), null);
 });

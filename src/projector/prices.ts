@@ -8,7 +8,7 @@
 // verified pools and ≥ $100 swaps keep decoys out, and so does mainPools: a side pool never sets it). A swap left
 // without a price still gives the projector its token legs (unpricedLegs), so the trade exists with an unknown worth.
 import { insert, inSpan, rows, span } from "../ch.ts";
-import { FLAP_CURVE_BEACON, NATIVE_ETH, USDG, WETH, flapCurveToken } from "../chain/constants.ts";
+import { FLAP_CURVE_BEACON, NATIVE_ETH, UNIV4_POOL_MANAGER, USDG, WETH, flapCurveToken, isMakerPool } from "../chain/constants.ts";
 
 // A swap that drains a v3/v4 range leaves the pool at its tick limit (±887,272; BOOMER/USDG 2026-11-01: 3.4e50 USD, and a
 // bridge took it: two token/token pools got trades worth up to 4e57). Past ±800,000 (a raw price beyond 1e34 either way)
@@ -87,7 +87,10 @@ type Tx = { tx_hash: string };
  *  naming WETH and SENTRY as its tokens, gave SENTRY $678,624 of 24 h volume in 149 swaps (2026-12-24). Its factory() was
  *  a wallet, but a fake factory would vouch for such a pool, so pools.verified can't tell; and real forks are unverified
  *  too ($634K a day). Half, not all: a tx can net part of it. Over 2 h, ~41K v2/v3 txs: only that pool was short, and Flap
- *  curves, which take native ETH: exempt when verified (by their token's launch tx, pools.ts flapCurves). */
+ *  curves, which take native ETH: exempt when verified (by their token's launch tx, pools.ts flapCurves).
+ *  A maker's coins sit in a vault of its own, which its log does not name: some account of the tx, no pool we know, must have
+ *  kept or given the coin the way the log says, half of it at least, and moved the other side. A router nets to nothing and the
+ *  trader the other way, so a log that only repeats another pool's swap has no such account. */
 export function unpaid<S extends Swap & Tx & { verified: number; factory: string }>(swaps: S[], transfers: (Tx & { token: string; f: string; t: string; amt: string })[]): Set<S> {
   const moved = new Map<string, number>(), claimed = new Map<string, number>();
   const add = (m: Map<string, number>, k: string, n: number) => m.set(k, (m.get(k) ?? 0) + n);
@@ -96,9 +99,21 @@ export function unpaid<S extends Swap & Tx & { verified: number; factory: string
     const all = [[s.token0, s.a0], [s.token1, s.a1]] as const, q = all.filter(([t]) => t in QUOTE_DECIMALS);
     return (q.length ? q : all).map(([t, a]) => [`${s.tx_hash}:${s.pool}:${t}`, Math.abs(Number(a))] as const);
   };
-  const check = swaps.filter((s) => PAID_VENUES.includes(s.venue) && !(s.factory === FLAP_CURVE_BEACON && s.verified));
+  const makers = swaps.filter(isMakerPool), txs = new Set(makers.map((s) => s.tx_hash)), net = new Map<string, number>(), who = new Map<string, Set<string>>();
+  const pools = new Set([UNIV4_POOL_MANAGER, ...swaps.map((s) => s.pool)]), want = new Map<string, [number, number]>();
+  for (const t of transfers) if (txs.has(t.tx_hash)) for (const [p, n] of [[t.t, Number(t.amt)], [t.f, -Number(t.amt)]] as const) {
+    add(net, `${t.tx_hash}:${p}:${t.token}`, n); (who.get(t.tx_hash) ?? who.set(t.tx_hash, new Set()).get(t.tx_hash)!).add(p);
+  }
+  const key = (s: S) => `${s.tx_hash}:${s.pool}`;
+  for (const s of makers) { const w = want.get(key(s)) ?? [0, 0]; want.set(key(s), [w[0] + Number(s.a0), w[1] + Number(s.a1)]); }
+  const vaulted = (s: S) => {
+    const [n0, n1] = want.get(key(s))!, [coin, n, other, m] = s.token0 in QUOTE_DECIMALS ? [s.token1, n1, s.token0, n0] : [s.token0, n0, s.token1, n1];
+    return [...(who.get(s.tx_hash) ?? [])].some((p) => !pools.has(p) && (net.get(`${s.tx_hash}:${p}:${coin}`) ?? 0) * Math.sign(n) >= Math.abs(n) / 2
+      && (moved.get(`${s.tx_hash}:${p}:${other}`) ?? 0) >= Math.abs(m) / 2);
+  };
+  const check = swaps.filter((s) => PAID_VENUES.includes(s.venue) && !isMakerPool(s) && !(s.factory === FLAP_CURVE_BEACON && s.verified));
   for (const s of check) for (const [k, n] of legs(s)) add(claimed, k, n);
-  return new Set(check.filter((s) => legs(s).some(([k]) => (moved.get(k) ?? 0) < claimed.get(k)! / 2)));
+  return new Set([...check.filter((s) => legs(s).some(([k]) => (moved.get(k) ?? 0) < claimed.get(k)! / 2)), ...makers.filter((s) => !vaulted(s))]);
 }
 const PAID_VENUES = ["v2", "v3", "omm"]; // v4 and curves: only their own manager's / launchpad's logs are decoded
 

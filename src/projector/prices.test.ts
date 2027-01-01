@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mainPools, priceSwap, sides, unpaid } from "./prices.ts";
-import { FLAP_CURVE_BEACON, NATIVE_ETH, USDG, WETH, clinkCurveId } from "../chain/constants.ts";
+import { FLAP_CURVE_BEACON, NATIVE_ETH, USDG, WETH, clinkCurveId, makerPoolId } from "../chain/constants.ts";
 const POOL = "0x" + "11".repeat(20);
 const FLAP_ID = "0x" + "0".repeat(24) + "22".repeat(20); // a Flap curve id (constants.ts flapCurveId)
 
@@ -137,4 +137,18 @@ test("unpaid: a pool that only emits Swap logs is out, whoever vouches for it; a
   assert.deepEqual([...out], [fake, vouched, dust, copy, half]);
   // two swaps in one tx claim twice what moved once
   assert.equal(unpaid([sw("0xa"), sw("0xa"), sw("0xa")], [tr(WETH, "0xw", "0xa", "1000")]).size, 3);
+});
+
+test("unpaid, a maker: its vault took one side and gave the other; a log that repeats another pool's swap is out", () => {
+  const ID = makerPoolId("0x" + "44".repeat(20), TOKEN, USDG), B = "0x" + "55".repeat(20), IDB = makerPoolId("0x" + "44".repeat(20), B, USDG);
+  const sw = (o: object = {}) => ({ venue: "omm" as "omm" | "v3", pool: ID, a0: "-5000", a1: "1000", sqrt: "0", token0: TOKEN, token1: USDG, tx_hash: "0xt", verified: 0, factory: "", ...o });
+  const tr = (token: string, f: string, t: string, amt: string) => ({ tx_hash: "0xt", token, f, t, amt });
+  const routed = (venue: string) => [tr(USDG, "0xtrader", "0xrouter", "1000"), tr(USDG, "0xrouter", venue, "1000"), tr(TOKEN, venue, "0xrouter", "5000"), tr(TOKEN, "0xrouter", "0xtrader", "5000")];
+  assert.equal(unpaid([sw()], routed("0xvault")).size, 0);
+  assert.equal(unpaid([sw()], []).size, 1); // nothing moved
+  const v3 = sw({ venue: "v3", pool: "0xv3" }), copy = sw();
+  assert.deepEqual([...unpaid([v3, copy], routed("0xv3"))], [copy]); // the v3 pool's own swap, told twice
+  // one vault buys a coin and sells another in one tx: its USDG nets to nothing, each coin moved as the log says
+  const two = [sw(), sw({ pool: IDB, token0: B, a0: "700", a1: "-1000" })];
+  assert.equal(unpaid(two, [...routed("0xvault"), tr(B, "0xtrader", "0xvault", "700"), tr(USDG, "0xvault", "0xtrader", "1000")]).size, 0);
 });

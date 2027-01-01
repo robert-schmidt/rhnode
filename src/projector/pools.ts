@@ -4,8 +4,9 @@
 import { decodeFunctionResult, encodeFunctionData, parseAbi, type Abi } from "viem";
 import { TupleParam } from "@clickhouse/client";
 import { insert, inSpan, rows, span } from "../ch.ts";
-import { FLAP_CURVE_BEACON, METRIC_OMM_FACTORY, MULTICALL3 } from "../chain/constants.ts";
+import { FLAP_CURVE_BEACON, METRIC_OMM_FACTORY, MULTICALL3, isMakerPool, makerPoolId } from "../chain/constants.ts";
 import { registryEntries } from "../chain/registry.ts";
+import { SWAP_MAKER } from "../chain/swaplog.ts";
 import type { Client } from "../chain/upstream.ts";
 
 const MC = parseAbi(["function aggregate3((address target, bool allowFailure, bytes callData)[] calls) view returns ((bool success, bytes returnData)[])"]);
@@ -131,6 +132,20 @@ async function resolveOmm(up: Client, pools: { pool: string }[]): Promise<Row[]>
   return out;
 }
 
+/** A maker's pairs: the tokens its fills of (from, to] name. Nobody vouches for it, so never verified; each fill's payment is
+ *  checked instead (prices.ts unpaid). */
+async function resolveMakers(from: number, to: number, pools: { pool: string; manager: string }[]): Promise<Row[]> {
+  if (!pools.length) return [];
+  const pairs = new Map<string, string[]>((await rows<{ m: string; i: string; o: string }>(
+    `SELECT DISTINCT address AS m, concat('0x', substring(topic2, 27)) AS i, concat('0x', substring(topic3, 27)) AS o FROM raw_logs
+     WHERE address IN {m:Array(String)} AND topic0 = {t:String} AND block > {from:UInt64} AND block <= {to:UInt64} AND ${inSpan()}`,
+    { m: [...new Set(pools.map((p) => p.manager))], t: SWAP_MAKER, from, to, ...await span(from, to) })).map((r) => [makerPoolId(r.m, r.i, r.o), [lc(r.i), lc(r.o)].sort()]));
+  return pools.map(({ pool, manager }) => {
+    const t = pairs.get(pool);
+    return t ? { ...failed(pool, "omm", manager), token0: t[0], token1: t[1], ok: 1 } : failed(pool, "omm", manager);
+  });
+}
+
 type InitLog = { topics: string[]; data: string; blockNumber: string; blockTimestamp?: string };
 
 /** v4: the pool's Initialize log on its manager, one whole-range eth_getLogs. */
@@ -166,7 +181,7 @@ export async function resolvePools(up: Client, lookup: Client, from: number, to:
   )).map(({ vn, ...u }) => ({ ...u, venue: vn }));
   const v23 = await resolveV23(up, unknown.filter((u) => u.venue === "v2" || u.venue === "v3"));
   const v4 = await Promise.all(unknown.filter((u) => u.venue === "v4").slice(0, V4_PER_TICK).map((u) => resolveV4(lookup, u)));
-  const all = [...v23, ...v4, ...await resolveOmm(up, unknown.filter((u) => u.venue === "omm"))];
+  const all = [...v23, ...v4, ...await resolveOmm(up, unknown.filter((u) => u.venue === "omm" && !isMakerPool(u))), ...await resolveMakers(from, to, unknown.filter(isMakerPool))];
   await insert("pools", all, `lookup:${from}-${to}:${Date.now()}`);
   return { v23: v23.length, v4: v4.length, failed: all.filter((r) => !r.ok).length };
 }

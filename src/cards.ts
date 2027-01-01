@@ -26,7 +26,7 @@
 import { parseAbi } from "viem";
 import { rows } from "./ch.ts";
 import { PROTOCOL } from "./chain/protocol.ts";
-import { CLINK_CURVE, FLAP_PORTAL, HOODFUN_LAUNCHPAD, MULTICALL3, NATIVE_ETH, PONS_V2_MEME_HOOK, USDG, V4_STATE_VIEW, WETH, clinkCurveToken, flapCurveId, flapCurveToken } from "./chain/constants.ts";
+import { CLINK_CURVE, FLAP_PORTAL, HOODFUN_LAUNCHPAD, MULTICALL3, NATIVE_ETH, PONS_V2_MEME_HOOK, USDG, V4_STATE_VIEW, WETH, clinkCurveToken, flapCurveId, flapCurveToken, isMakerPool } from "./chain/constants.ts";
 import { bridgesNow, QUOTE_DECIMALS, sides } from "./projector/prices.ts";
 import { multicall, type Call } from "./projector/pools.ts";
 import type { Client } from "./chain/upstream.ts";
@@ -208,7 +208,8 @@ async function tipState(up: Up, ps: (Tip & { quote: string })[]): Promise<Map<st
         : ft && p.manager === HOODFUN_LAUNCHPAD ? { target: HOODFUN_LAUNCHPAD, abi: HOODFUN, fn: "curves", args: [ft] }
         : ft ? { target: FLAP_PORTAL, abi: FLAP, fn: "getTokenV2", args: [ft] }
         : q === NATIVE_ETH || !q ? { target: MULTICALL3, abi: MC3, fn: "getEthBalance", args: [p.pool] } : { target: q, abi: ERC20, fn: "balanceOf", args: [p.pool] }); }
-    else if (p.venue === "omm") calls.push({ target: p.token0, abi: ERC20, fn: "balanceOf", args: [p.pool] }, { target: p.token1, abi: ERC20, fn: "balanceOf", args: [p.pool] });
+    else if (p.venue === "omm") { const a = isMakerPool(p) ? p.manager : p.pool; // a maker's vault serves all its pairs, so a pair has no depth of its own: it reads what the contract holds, nothing, and is never a token's main pool over a real one
+      calls.push({ target: p.token0, abi: ERC20, fn: "balanceOf", args: [a] }, { target: p.token1, abi: ERC20, fn: "balanceOf", args: [a] }); }
     else if (p.venue === "v3") calls.push({ target: p.pool, abi: V3, fn: "slot0" }, { target: p.pool, abi: V3, fn: "liquidity" },
       { target: p.token0, abi: ERC20, fn: "balanceOf", args: [p.pool] }, { target: p.token1, abi: ERC20, fn: "balanceOf", args: [p.pool] });
     else calls.push({ target: V4_STATE_VIEW, abi: SV, fn: "getSlot0", args: [p.pool] }, { target: V4_STATE_VIEW, abi: SV, fn: "getLiquidity", args: [p.pool] });
