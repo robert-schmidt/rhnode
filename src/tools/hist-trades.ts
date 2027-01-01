@@ -19,7 +19,7 @@ import { NATIVE_ETH, USDG, WETH } from "../chain/constants.ts";
 import { upstream } from "../chain/upstream.ts";
 import { resolveV23 } from "../projector/pools.ts";
 import { priceSwap, QUOTE_DECIMALS, sides, unpricedLegs, type Bridge, type Leg } from "../projector/prices.ts";
-import { tradesOfTx, USER_OP_EVENT } from "../projector/trades.ts";
+import { fillValue, tradesOfTx, USER_OP_EVENT } from "../projector/trades.ts";
 
 const FLUSH = 50_000, DRY = process.env.DRY === "1";
 // Server cap 6 GB, peaks ~4.4 GB with the projector's big tokens spaced out (2026-11-02), and two of these open at once:
@@ -176,8 +176,8 @@ async function main(from: number, to: number) {
     const ts = legs.length ? tradesOfTx(signer, xfers, legs, ops.get(k) ?? []).map((t) => ({ ...t, via: t.via as string })) : [];
     for (const f of relays.get(k) ?? []) { // as deriveTrades: a recipient that bought through a priced swap has its trade already
       if (ts.some((t) => t.wallet === f.recipient && t.token === f.token)) continue;
-      const e = Number(f.weth_in) / 1e18;
-      ts.push({ wallet: f.recipient, token: f.token, amount: BigInt(f.amount), usd: Number(f.usdg_in) / 1e6 + e * (ethAt(f.ts) ?? 0), eth: e, via: "relay" });
+      const v = fillValue(f, ethAt(f.ts) ?? 0, legs);
+      ts.push({ wallet: f.recipient, token: f.token, amount: BigInt(f.amount), usd: v.priced ? v.usd : null, eth: v.priced ? v.eth : null, via: "relay" });
     }
     relays.delete(k);
     for (const t of ts) buf.push({ block: tx.block, tx_index: tx.tx_index, tx_hash: tx.tx_hash, time: tx.ts, wallet: t.wallet, token: t.token,

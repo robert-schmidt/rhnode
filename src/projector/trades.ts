@@ -21,6 +21,17 @@ type UserOp = { log_index: number; sender: string };
 /** usd and eth null: no swap behind it that went the wallet's way had a price. */
 export type Trade = { wallet: string; token: string; amount: bigint; usd: number | null; eth: number | null; via: "swap" | "userop" };
 
+/** PURE. What a Relay fill cost: the USDG and WETH the solver paid in; when it paid with something else, the tx's own priced
+ *  swaps that bought the token, in proportion to the amount (a batch fills several wallets). Neither: no price, never $0
+ *  (7% of the fills were kept as bought for $0, 2,418 worth ~$277K in 5 days, which made their wallets' profit; 2027-01-01). */
+export function fillValue(f: { token: string; amount: string; usdg_in: string; weth_in: string }, ethUsd: number, legs: Leg[]): { usd: number; eth: number; priced: 0 | 1 } {
+  const eth = Number(f.weth_in) / 1e18, usd = Number(f.usdg_in) / 1e6 + eth * ethUsd;
+  if (usd > 0) return { usd, eth, priced: 1 };
+  const bought = legs.filter((l) => l.token === f.token && BigInt(l.token_delta) > 0n && l.usd !== null);
+  const out = bought.reduce((a, l) => a + Number(l.token_delta), 0), k = out ? Number(f.amount) / out : 0, u = k * bought.reduce((a, l) => a + l.usd!, 0);
+  return u > 0 ? { usd: u, eth: k * bought.filter((l) => l.quote === WETH || l.quote === NATIVE_ETH).reduce((a, l) => a + l.quote_amount, 0), priced: 1 } : { usd: 0, eth, priced: 0 };
+}
+
 /** PURE. One tx → its trades. */
 export function tradesOfTx(signer: string, transfers: Transfer[], prices: Leg[], userOps: UserOp[]): Trade[] {
   // An actor's logs: a signer's whole tx, or all of a sender's userOps. A sender with several ops in one bundle gets
@@ -102,9 +113,8 @@ export async function deriveTrades(from: number, to: number, o?: Only, unpriced:
      FROM ev_relay WHERE block > {from:UInt64} AND block <= {to:UInt64} AND ${inSpan()} AND sign = 1`, r)) {
     // a recipient who signed the fill and bought through a priced swap (a curve, a pool) has its trade already
     if (out.some((o) => (o as { tx_hash: string }).tx_hash === f.tx_hash && (o as { wallet: string }).wallet === f.recipient && (o as { token: string }).token === f.token)) continue;
-    const eth = Number(f.weth_in) / 1e18;
     out.push({ block: f.block, tx_index: f.tx_index, tx_hash: f.tx_hash, time: f.time, wallet: f.recipient, token: f.token, side: "buy",
-      amount: f.amount, usd: Number(f.usdg_in) / 1e6 + eth * ethUsd, eth, priced: 1, via: "relay", keep: f.keep, sign: 1 });
+      amount: f.amount, ...fillValue(f, ethUsd, prices.get(f.tx_hash) ?? []), via: "relay", keep: f.keep, sign: 1 });
   }
   await insert("ev_trades", out, `trades:${from}-${to}`);
   return out.length;

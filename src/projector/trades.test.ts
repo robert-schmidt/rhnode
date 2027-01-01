@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { tradesOfTx } from "./trades.ts";
+import { fillValue, tradesOfTx } from "./trades.ts";
 import { unpricedLegs } from "./prices.ts";
 import { USDG, WETH } from "../chain/constants.ts";
 
@@ -56,4 +56,13 @@ test("a swap without a price still makes the trade, worth unknown", () => {
   ]);
   // a WETH/USDG-style pool of two quote assets has no token legs
   assert.deepEqual(unpricedLegs({ venue: "v2", pool: POOL, a0: "1", a1: "-1", sqrt: "0", token0: WETH, token1: USDG, log_index: 1 }), []);
+});
+
+test("a Relay fill paid in neither USDG nor WETH costs what the tx's swaps of the token did, or has no price", () => {
+  const T = "0x" + "aa".repeat(20), f = { token: T, amount: "50", usdg_in: "0", weth_in: "0" };
+  const leg = (token_delta: string, usd: number | null, quote = WETH) => ({ log_index: 1, token: T, quote, token_delta, usd, quote_amount: 0.01 });
+  assert.deepEqual(fillValue({ ...f, usdg_in: "7000000" }, 3000, [leg("100", 40)]), { usd: 7, eth: 0, priced: 1 }); // what was paid comes first
+  assert.deepEqual(fillValue(f, 3000, [leg("100", 40), leg("-100", 90)]), { usd: 20, eth: 0.005, priced: 1 });       // half of what the swap bought; the sale is not a cost
+  assert.deepEqual(fillValue(f, 3000, [leg("100", null)]), { usd: 0, eth: 0, priced: 0 });
+  assert.deepEqual(fillValue(f, 3000, []), { usd: 0, eth: 0, priced: 0 });
 });
