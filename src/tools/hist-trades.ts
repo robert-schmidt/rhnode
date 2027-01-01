@@ -12,16 +12,19 @@
 // against their factory); v4 and curve pools created before the history pass's floor come with the pass.
 // `node src/tools/hist-trades.ts <from> <to>` (unix seconds; inserts only below go-live). DRY=1: print the trades'
 // keys instead (block.tx_index.wallet.token.side.via), for a parity check against ev_trades on a window after go-live.
+// REFILL=1 (a window after go-live; 2027-01-01): each trade is worked out twice, without and with the fills of market makers and
+// the second coins of two-coin swaps, and only what differs goes to the table trades_refill (made by hand: this tool's columns
+// plus was_usd, was_eth, known; known = 0: no trade before). Nothing else is written; the stored trades are corrected from there.
 import { createClient } from "@clickhouse/client";
 import { cfg } from "../config.ts";
 import { insert, rows, workload } from "../ch.ts";
 import { NATIVE_ETH, USDG, WETH } from "../chain/constants.ts";
 import { upstream } from "../chain/upstream.ts";
 import { resolveV23 } from "../projector/pools.ts";
-import { priceSwap, QUOTE_DECIMALS, sides, unpricedLegs, type Bridge, type Leg } from "../projector/prices.ts";
-import { fillValue, tradesOfTx, USER_OP_EVENT } from "../projector/trades.ts";
+import { bothLegs, priceSwap, QUOTE_DECIMALS, sides, unpricedLegs, type Bridge, type Leg } from "../projector/prices.ts";
+import { fillValue, makerLegs, short, tradesOfTx, USER_OP_EVENT, withMakers } from "../projector/trades.ts";
 
-const FLUSH = 50_000, DRY = process.env.DRY === "1";
+const FLUSH = 50_000, DRY = process.env.DRY === "1", REFILL = process.env.REFILL === "1";
 // Server cap 6 GB, peaks ~4.4 GB with the projector's big tokens spaced out (2026-11-02), and two of these open at once:
 // each spills its sort to disk past 100 MB in 16K-row blocks and may use 1.2 GB (600 MB failed while reading the
 // transfers' amounts), and is cancelled when the tool goes away (a stopped run must not leave its reads going).
@@ -30,7 +33,7 @@ const FLUSH = 50_000, DRY = process.env.DRY === "1";
 const SORTED = { workload: "bulk", max_threads: 2, max_memory_usage: "1200000000", max_bytes_before_external_sort: "100000000",
   max_bytes_ratio_before_external_sort: 0, max_block_size: 16384,
   cancel_http_readonly_queries_on_client_close: 1 };
-type Swap = { block: string; tx_index: number; log_index: number; tx_hash: string; ts: number; venue: "v2" | "v3" | "v4"; pool: string; a0: string; a1: string; sqrt: string; tx_from: string };
+type Swap = { block: string; tx_index: number; log_index: number; tx_hash: string; ts: number; venue: "v2" | "v3" | "v4"; pool: string; a0: string; a1: string; sqrt: string; tx_from: string; emitter: string };
 type Transfer = { block: string; tx_index: number; log_index: number; batch_index: number; token: string; from: string; to: string; amount: string };
 type Pool = { token0: string; token1: string; verified: number };
 
@@ -95,7 +98,7 @@ export async function loadBridges(tokens: string[], from: number, to: number, de
 async function main(from: number, to: number) {
   const [g] = await rows<{ block: string }>("SELECT block FROM ctl_cursors FINAL WHERE name = 'golive'");
   const p = { from, to, g: g.block };
-  const win = `time >= toDateTime({from:UInt32}) AND time < toDateTime({to:UInt32})${DRY ? "" : " AND block < {g:UInt64}"}`;
+  const win = `time >= toDateTime({from:UInt32}) AND time < toDateTime({to:UInt32})${DRY ? "" : REFILL ? " AND block >= {g:UInt64}" : " AND block < {g:UInt64}"}`;
   const long = createClient({ ...cfg.clickhouse, request_timeout: 3_600_000 });
   // resolves once the server answers, i.e. its sort is done. Both reads are started together and walked only when both
   // have answered: a stream left unread over 30 s (the server's send timeout; a query setting doesn't move it) is
@@ -115,7 +118,7 @@ async function main(from: number, to: number) {
   for (let i = 0; i < ps.length; i += 1_000)
     for (const r of await rows<{ pool: string }>("SELECT DISTINCT pool FROM pools WHERE pool IN {p:Array(String)}", { p: ps.slice(i, i + 1_000) })) known.add(r.pool);
   const v23 = pv.filter((r) => !known.has(r.pool) && (r.venue === "v2" || r.venue === "v3"));
-  if (v23.length && !DRY) await insert("pools", await resolveV23(upstream(cfg.upstreamHttp), v23), `hist-trades-pools:${from}-${to}`);
+  if (v23.length && !DRY && !REFILL) await insert("pools", await resolveV23(upstream(cfg.upstreamHttp), v23), `hist-trades-pools:${from}-${to}`);
   for (let i = 0; i < ps.length; i += 1_000)
     for (const r of await rows<Pool & { pool: string }>("SELECT pool, token0, token1, verified FROM pools FINAL PREWHERE pool IN {p:Array(String)} WHERE ok = 1", { p: ps.slice(i, i + 1_000) }))
       pools.set(r.pool, { token0: r.token0, token1: r.token1, verified: Number(r.verified) });
@@ -147,7 +150,7 @@ async function main(from: number, to: number) {
   console.error(`[hist-trades] ${from}..${to}: ${ps.length} pools (${pools.size} resolved, ${v23.length} v2/v3 looked up), ETH/USD in ${ethKeys.length} minutes, ${bPriced}/${bridged.length} bridge tokens priced, ${ops.size} userOp txs, ${relays.size} Relay fills`);
 
   // swaps and transfers, each sorted by tx: walk them together
-  const [swaps, transfers] = await Promise.all([sorted<Swap>(`SELECT * FROM (${both("block, tx_index, log_index, tx_hash, toUnixTimestamp(time) AS ts, venue, pool, toString(amount0) AS a0, toString(amount1) AS a1, toString(sqrt_price_x96) AS sqrt, tx_from",
+  const [swaps, transfers] = await Promise.all([sorted<Swap>(`SELECT * FROM (${both("block, tx_index, log_index, tx_hash, toUnixTimestamp(time) AS ts, venue, pool, toString(amount0) AS a0, toString(amount1) AS a1, toString(sqrt_price_x96) AS sqrt, tx_from, emitter",
     "kept_swaps", "ev_swaps", `sign = 1 AND ${win}`)}) ORDER BY block, tx_index, log_index`),
     sorted<Transfer>(`SELECT * FROM (${both("block, tx_index, log_index, batch_index, token, `from`, `to`, toString(amount) AS amount",
     "kept_transfers", "ev_transfers", `standard = 'erc20' AND sign = 1 AND ${win}`)}) ORDER BY block, tx_index, log_index, batch_index`)]);
@@ -168,12 +171,26 @@ async function main(from: number, to: number) {
     if (DRY) { // written out before process.exit, which drops a pipe's pending writes
       const s = (buf as Record<string, unknown>[]).map((r) => [r.block, r.tx_index, r.wallet, r.token, r.side, r.via].join(".") + "\n").join("");
       if (s) await new Promise((r) => process.stdout.write(s, r));
-    } else if (buf.length) await insert("hist_trades", buf, `hist-trades:${from}-${to}:${n++}`);
+    } else if (buf.length) await insert(REFILL ? "trades_refill" : "hist_trades", buf, `hist-trades:${from}-${to}:${n++}`);
     made += buf.length; buf = [];
   };
-  const emit = async (tx: { block: string; tx_index: number; tx_hash: string; ts: number }, legs: Leg[], signer: string, xfers: Transfer[]) => {
-    const k = `${tx.block}.${tx.tx_index}`;
-    const ts = legs.length ? tradesOfTx(signer, xfers, legs, ops.get(k) ?? []).map((t) => ({ ...t, via: t.via as string })) : [];
+  const emit = async (tx: { block: string; tx_index: number; tx_hash: string; ts: number }, one: Leg[], signer: string, xfers: Transfer[], venues: string[] = []) => {
+    const k = `${tx.block}.${tx.tx_index}`, op = ops.get(k) ?? [];
+    const legs = one.flatMap((l) => ("quote_delta" in l ? bothLegs(l as Leg & { quote_delta: string }) : [l]));
+    let got = legs.length ? tradesOfTx(signer, xfers, legs, op) : [];
+    if (short(got, legs).length) got = tradesOfTx(signer, xfers, withMakers(got, legs, makerLegs(xfers, new Set([...(op.length ? op.map((o) => o.sender) : [signer]), ...venues]), ethAt(tx.ts) ?? 0)), op);
+    if (REFILL) {
+      const was = new Map((got.length ? tradesOfTx(signer, xfers, one, op) : []).map((t) => [`${t.wallet}.${t.token}`, t]));
+      for (const t of got) {
+        const w = was.get(`${t.wallet}.${t.token}`);
+        if (!(t.usd! > (w?.usd ?? 0) * 1.01)) continue;
+        buf.push({ block: tx.block, tx_index: tx.tx_index, tx_hash: tx.tx_hash, time: tx.ts, wallet: t.wallet, token: t.token, side: t.amount > 0n ? "buy" : "sell",
+          amount: t.amount.toString(), usd: t.usd, eth: t.eth ?? 0, via: t.via, was_usd: w?.usd ?? 0, was_eth: w?.eth ?? 0, known: w ? 1 : 0 });
+      }
+      if (buf.length >= FLUSH) await flush();
+      return;
+    }
+    const ts = got.map((t) => ({ ...t, via: t.via as string }));
     for (const f of relays.get(k) ?? []) { // as deriveTrades: a recipient that bought through a priced swap has its trade already
       if (ts.some((t) => t.wallet === f.recipient && t.token === f.token)) continue;
       const v = fillValue(f, ethAt(f.ts) ?? 0, legs);
@@ -194,10 +211,10 @@ async function main(from: number, to: number) {
       if (!pl) continue;
       const br = !(pl.token0 in QUOTE_DECIMALS) && !(pl.token1 in QUOTE_DECIMALS) ? bridgesAt(s.ts, pl) : undefined;
       const q = priceSwap({ ...s, ...pl }, decimals.get(sides(pl.token0, pl.token1, br)?.token ?? ""), ethAt(s.ts), br);
-      if (q) { priced++; legs.push({ log_index: s.log_index, token: q.token, quote: q.quote, token_delta: q.tokenDelta.toString(), usd: q.usd, quote_amount: q.quoteAmount }); }
+      if (q) { priced++; legs.push({ log_index: s.log_index, token: q.token, quote: q.quote, token_delta: q.tokenDelta.toString(), quote_delta: q.quoteDelta.toString(), usd: q.usd, quote_amount: q.quoteAmount } as Leg); }
       else { const u = unpricedLegs({ ...s, ...pl }); unpriced += u.length ? 1 : 0; legs.push(...u); }
     }
-    await emit(tx, legs, tx.tx_from, await transfersOf(tx));
+    await emit(tx, legs, tx.tx_from, await transfersOf(tx), cur.map((s) => s.emitter));
     txs++; cur = [];
   };
   for await (const s of swaps) {
@@ -208,7 +225,7 @@ async function main(from: number, to: number) {
     cur.push(s);
   }
   await close();
-  for (const fs of [...relays.values()]) await emit(fs[0], [], "", []); // Relay fills in txs without a swap
+  if (!REFILL) for (const fs of [...relays.values()]) await emit(fs[0], [], "", []); // Relay fills in txs without a swap
   await flush();
   console.error(`[hist-trades] done: ${nSwaps} swaps (${priced} priced, ${unpriced} not) in ${txs} txs, ${made} trades`);
 }
