@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fillValue, tradesOfTx } from "./trades.ts";
-import { unpricedLegs } from "./prices.ts";
+import { fillValue, makerLegs, short, tradesOfTx, withMakers } from "./trades.ts";
+import { bothLegs, unpricedLegs } from "./prices.ts";
 import { USDG, WETH } from "../chain/constants.ts";
 
 const A = "0x00000000000000000000000000000000000000a1", B = "0x00000000000000000000000000000000000000b2";
@@ -65,4 +65,30 @@ test("a Relay fill paid in neither USDG nor WETH costs what the tx's swaps of th
   assert.deepEqual(fillValue(f, 3000, [leg("100", 40), leg("-100", 90)]), { usd: 20, eth: 0.005, priced: 1 });       // half of what the swap bought; the sale is not a cost
   assert.deepEqual(fillValue(f, 3000, [leg("100", null)]), { usd: 0, eth: 0, priced: 0 });
   assert.deepEqual(fillValue(f, 3000, []), { usd: 0, eth: 0, priced: 0 });
+});
+
+test("a swap of two coins is a trade of both for a wallet that gave one and took the other", () => {
+  const MU = "0x2222222222222222222222222222222222222222";
+  const legs = bothLegs({ ...px(3, 500n, 20, MU, 4), quote_delta: "-40" });
+  const t = tradesOfTx(A, [tr(1, MU, A, POOL, 40n), tr(2, TOKEN, POOL, A, 500n)], legs, []);
+  assert.deepEqual(t, [
+    { wallet: A, token: TOKEN, amount: 500n, usd: 20, eth: 0, via: "swap" },
+    { wallet: A, token: MU, amount: -40n, usd: 20, eth: 0, via: "swap" },
+  ]);
+  assert.equal(bothLegs({ ...px(3, 500n, 20), quote_delta: "-40" }).length, 1); // against WETH: one coin
+});
+
+// 0x5f11ce116a… (2026-12-13): three venues took the coins, one of them a market maker whose log names no amounts
+test("a market maker's part of a split sale is valued by what it paid; routers, actors and decoded venues are not makers", () => {
+  const MAKER = "0x00000000000000000000000000000000000000dd", FEE = "0x00000000000000000000000000000000000000fe";
+  const xs = [tr(1, TOKEN, A, ROUTER, 900n), tr(2, TOKEN, ROUTER, POOL, 580n), tr(3, USDG, POOL, ROUTER, 26_034_000_000n),
+    tr(5, TOKEN, ROUTER, MAKER, 320n), tr(6, USDG, MAKER, ROUTER, 14_499_000_000n), tr(7, USDG, ROUTER, FEE, 1_000_000n), tr(8, USDG, ROUTER, A, 40_532_000_000n)];
+  const legs = [px(4, -580n, 26_034, USDG, 26_034)], before = tradesOfTx(A, xs, legs, []);
+  const makers = makerLegs(xs, new Set([A, POOL]), 3000);
+  assert.deepEqual(makers, [{ log_index: 6 - 1, token: TOKEN, quote: USDG, token_delta: "-320", usd: 14_499, quote_amount: 14_499 }]);
+  assert.equal(short(before, legs).length, 1);
+  assert.equal(tradesOfTx(A, xs, withMakers(before, legs, makers), [])[0].usd, 40_533);
+  // the swaps cover the sale already: a maker's leg is never added on top
+  const full = [px(4, -900n, 40_000, USDG, 40_000)];
+  assert.deepEqual(withMakers(tradesOfTx(A, xs, full, []), full, makers), full);
 });

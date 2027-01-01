@@ -114,6 +114,13 @@ export function unpricedLegs(s: Swap & { log_index: number }): Leg[] {
     .map(([t, a, other]) => ({ log_index: s.log_index, token: t, quote: other, token_delta: flip(a).toString(), usd: null, quote_amount: 0 }));
 }
 
+/** PURE. A priced swap of two coins as both coins' legs: it is kept as one coin's price with the other as the quote, and a wallet
+ *  that gave or took the quote coin traded it too (3,512 trades worth $548K in a day had no row for it, 2027-01-01). */
+export function bothLegs<L extends Leg & { quote_delta: string }>(l: L): L[] {
+  return l.quote in QUOTE_DECIMALS || BigInt(l.quote_delta) === 0n ? [l]
+    : [l, { ...l, token: l.quote, quote: l.token, token_delta: l.quote_delta, quote_delta: l.token_delta, quote_amount: 0 }];
+}
+
 let ethUsd: number | null = null;
 
 /** A backfill's subset (src/tools/venue-backfill.ts): one venue's swaps, or those of the given pools; tag names its dedup tokens. */

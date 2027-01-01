@@ -12,7 +12,7 @@
 // eth unknown (written as 0; GET /v1/trades says null). agg_wallet_token sums priced trades only (migration 034).
 import { insert, inSpan, rows, span } from "../ch.ts";
 import { NATIVE_ETH, USDG, WETH } from "../chain/constants.ts";
-import { onlySql, type Leg, type Only } from "./prices.ts";
+import { bothLegs, onlySql, type Leg, type Only } from "./prices.ts";
 
 export const USER_OP_EVENT = "0x49628fd1471006c1482da88028e9ce4dbb080b815c9b0344d39e5a8e6ec1419f";
 
@@ -30,6 +30,43 @@ export function fillValue(f: { token: string; amount: string; usdg_in: string; w
   const bought = legs.filter((l) => l.token === f.token && BigInt(l.token_delta) > 0n && l.usd !== null);
   const out = bought.reduce((a, l) => a + Number(l.token_delta), 0), k = out ? Number(f.amount) / out : 0, u = k * bought.reduce((a, l) => a + l.usd!, 0);
   return u > 0 ? { usd: u, eth: k * bought.filter((l) => l.quote === WETH || l.quote === NATIVE_ETH).reduce((a, l) => a + l.quote_amount, 0), priced: 1 } : { usd: 0, eth, priced: 0 };
+}
+
+/** PURE. The fills of a tx that no swap log tells: an address that is neither an actor nor a venue we decode (known: the contracts
+ *  that logged the tx's swaps), that took one token and gave USDG or WETH for it, or the other way round, and moved nothing else.
+ *  Market makers that settle by order log an id without amounts (0xe6fb1178…, one of three parts of a sale: $26,034 kept of
+ *  $40,532 paid; ~600 sales a day were short, 2027-01-01). Routers pass everything on, so they net to nothing. */
+export function makerLegs(transfers: Transfer[], known: Set<string>, ethUsd: number): Leg[] {
+  const net = new Map<string, Map<string, { n: bigint; at: number }>>();
+  for (const t of transfers) for (const [who, d] of [[t.to, BigInt(t.amount)], [t.from, -BigInt(t.amount)]] as const) {
+    if (known.has(who)) continue;
+    const m = net.get(who) ?? net.set(who, new Map()).get(who)!;
+    m.set(t.token, { n: (m.get(t.token)?.n ?? 0n) + d, at: t.log_index });
+  }
+  const out: Leg[] = [];
+  for (const m of net.values()) {
+    const moved = [...m].filter(([, x]) => x.n !== 0n), q = moved.find(([t]) => t === USDG || t === WETH), k = moved.find(([t]) => t !== USDG && t !== WETH);
+    if (moved.length !== 2 || !q || !k || (q[1].n > 0n) === (k[1].n > 0n)) continue;
+    const amount = Math.abs(Number(q[1].n)) / (q[0] === USDG ? 1e6 : 1e18), usd = q[0] === USDG ? amount : amount * ethUsd;
+    if (usd > 0) out.push({ log_index: k[1].at, token: k[0], quote: q[0], token_delta: (-k[1].n).toString(), usd, quote_amount: amount });
+  }
+  return out;
+}
+
+const size = (x: bigint) => (x < 0n ? -x : x);
+/** PURE. Which of the tx's trades have swaps for less than 97% of what the wallet moved. */
+export const short = (trades: Trade[], legs: Leg[]) => trades.filter((t) => t.usd !== null &&
+  legs.reduce((a, l) => a + (l.token === t.token && (BigInt(l.token_delta) > 0n) === t.amount > 0n ? size(BigInt(l.token_delta)) : 0n), 0n) * 100n < size(t.amount) * 97n);
+
+/** PURE. A tx's legs with the makers' fills that its short trades lack: never more than the part that is missing. */
+export function withMakers(trades: Trade[], legs: Leg[], makers: Leg[]): Leg[] {
+  const add = short(trades, legs).flatMap((t) => {
+    const same = (l: Leg) => l.token === t.token && (BigInt(l.token_delta) > 0n) === t.amount > 0n;
+    const sum = (ls: Leg[]) => ls.filter(same).reduce((a, l) => a + size(BigInt(l.token_delta)), 0n);
+    const fills = makers.filter(same);
+    return (sum(legs) + sum(fills)) * 100n <= size(t.amount) * 103n ? fills : [];
+  });
+  return [...legs, ...new Set(add)];
 }
 
 /** PURE. One tx → its trades. */
@@ -58,7 +95,7 @@ export function tradesOfTx(signer: string, transfers: Transfer[], prices: Leg[],
       // Value: the priced swaps of this token in this segment that went the same way as the wallet's balance.
       const of = swaps.filter((p) => p.token === token), same = of.filter((p) => (BigInt(p.token_delta) > 0n) === delta > 0n);
       const valued = same.filter((p) => p.usd !== null);
-      const priced = valued.length > 0 || (!same.length && of.some((p) => p.usd !== null));
+      const priced = valued.length > 0; // only swaps the other way: worth unknown, never $0
       out.push({
         wallet: seg.actor, token, amount: delta, via: seg.via,
         usd: priced ? valued.reduce((a, p) => a + p.usd!, 0) : null,
@@ -89,15 +126,29 @@ export async function deriveTrades(from: number, to: number, o?: Only, unpriced:
     AND (tx_hash IN (SELECT tx_hash FROM ev_prices WHERE block > {from:UInt64} AND block <= {to:UInt64} AND ${inSpan()}) OR tx_hash IN {u:Array(String)})`;
   const transfers = byTx(await rows<Transfer & { tx_hash: string }>(
     `SELECT tx_hash, log_index, token, \`from\`, \`to\`, toString(amount) AS amount FROM ev_transfers WHERE standard = 'erc20' AND sign = 1 AND ${inRange}`, r));
-  const prices = byTx([...await rows<Leg & { tx_hash: string }>(
-    `SELECT tx_hash, log_index, token, quote, toString(token_delta) AS token_delta, usd, quote_amount FROM ev_prices WHERE sign = 1 AND ${inRange}`, r), ...unpriced]);
+  const prices = byTx([...(await rows<Leg & { tx_hash: string; quote_delta: string }>(
+    `SELECT tx_hash, log_index, token, quote, toString(token_delta) AS token_delta, toString(quote_delta) AS quote_delta, usd, quote_amount FROM ev_prices WHERE sign = 1 AND ${inRange}`, r)).flatMap(bothLegs), ...unpriced]);
   const ops = byTx(await rows<UserOp & { tx_hash: string }>(
     `SELECT tx_hash, log_index, concat('0x', substring(topic2, 27)) AS sender FROM raw_logs WHERE topic0 = {uoe:String} AND ${inRange} ORDER BY log_index`,
     { ...r, uoe: USER_OP_EVENT }));
 
+  const of = (tx: { tx_hash: string; signer: string }, legs: Leg[]) => tradesOfTx(tx.signer, transfers.get(tx.tx_hash) ?? [], legs, ops.get(tx.tx_hash) ?? []);
+  const got = new Map(txs.map((tx) => [tx.tx_hash, of(tx, prices.get(tx.tx_hash) ?? [])]));
+  // Sales and purchases that our swaps explain only in part: the rest may be a market maker's fill (~1% of the txs)
+  const part = txs.filter((tx) => short(got.get(tx.tx_hash)!, prices.get(tx.tx_hash) ?? []).length);
+  for (let i = 0; i < part.length; i += 1_000) {
+    const slice = part.slice(i, i + 1_000), venues = byTx(await rows<{ tx_hash: string; emitter: string; e: number }>(
+      `SELECT s.tx_hash AS tx_hash, s.emitter AS emitter, (SELECT argMax(eth_usd, block) FROM ev_prices WHERE block > {from:UInt64} - 10000 AND block <= {to:UInt64} AND eth_usd > 0) AS e
+       FROM ev_swaps AS s WHERE s.block > {from:UInt64} AND s.block <= {to:UInt64} AND ${inSpan("s.time")} AND s.sign = 1 AND s.tx_hash IN {h:Array(String)}`, { ...r, h: slice.map((t) => t.tx_hash) }));
+    for (const tx of slice) {
+      const v = venues.get(tx.tx_hash) ?? [], legs = prices.get(tx.tx_hash) ?? [], actors = ops.get(tx.tx_hash)?.map((o) => o.sender) ?? [tx.signer];
+      got.set(tx.tx_hash, of(tx, withMakers(got.get(tx.tx_hash)!, legs, makerLegs(transfers.get(tx.tx_hash) ?? [], new Set([...actors, ...v.map((x) => x.emitter)]), Number(v[0]?.e ?? 0)))));
+    }
+  }
+
   const out: object[] = [];
   for (const tx of txs) {
-    for (const t of tradesOfTx(tx.signer, transfers.get(tx.tx_hash) ?? [], prices.get(tx.tx_hash) ?? [], ops.get(tx.tx_hash) ?? [])) {
+    for (const t of got.get(tx.tx_hash)!) {
       out.push({ block: tx.block, tx_index: tx.tx_index, tx_hash: tx.tx_hash, time: tx.time, wallet: t.wallet, token: t.token,
         side: t.amount > 0n ? "buy" : "sell", amount: t.amount.toString(), usd: t.usd ?? 0, eth: t.eth ?? 0, priced: t.usd === null ? 0 : 1,
         via: t.via, keep: tx.keep, sign: 1 });
