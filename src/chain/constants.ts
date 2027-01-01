@@ -24,6 +24,9 @@ export const RELAY_CONTRACTS = new Set([
   "0x0005ea38eb0a69d1253508ebdbdb9ea8cb26b5ef", // ERC1967Proxy on the Relay path
   "0x0729e2a4716d9f7dd17858d5d504426d228697f7", // Relay v3.2 router (rhnode: seen in ingested txs 2026-10-29)
   "0xa834e70303322d86e5dae95ee47e9c6a073d9812", // Relay proxy: solvers call it, 0x0005ea38… executes (relay.ts proxyFillOf, 2026-11-03)
+  "0x5567954cd026cebfe486062cb75848e0f1c12e58", // RelayApprovalProxy 3.1, for the v3.2 router
+  "0x6412f2c677a3dba324d30d70744940d0f9ca17d6", "0x8dc5f28d72b03bbed282fce2c82f969ab3c16417", // RelayApprovalProxy 4.0 (2026-12-08) and its router
+  "0x6c25a7852f18089e111f155902075dd2ef48a9c8", "0xf07fdbfe5bef606287f24f24a47d4e55a246a1ec", // the same, 2026-12-29
 ]);
 /** The app whose Relay requests are a trader's own buys. fomo tags its requests
  *  referrer 'fomo' and attaches its 0.5% app fee (40 + 10 bps, measured

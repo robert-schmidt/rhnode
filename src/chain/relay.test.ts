@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { fillOf, proxyFillOf, RELAY_ROUTER, RELAY_ROUTER_V32 } from "./relay.ts";
+import { fillOf, proxyFillOf, RELAY_ROUTER, RELAY_ROUTER_V32, RELAY_PROXIES, RELAY_PROXY } from "./relay.ts";
 import { USDG } from "./constants.ts";
 
 const TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
@@ -43,7 +43,7 @@ test("fillOf on the v3.2 router: the real sell into the v4 PoolManager is not a 
 
 // Real proxy-path fills (solver -> 0xa834e703..., executor 0x0005ea38...), 2026-11-03 sample of 400 txs since go-live
 const px = JSON.parse(readFileSync(new URL("./fixtures/relayproxy.json", import.meta.url), "utf8")) as Record<string, { hash: string; logs: { address: string; topics: string[]; data: string }[] }>;
-const pf = (k: string) => proxyFillOf(px[k].hash, px[k].logs);
+const pf = (k: string) => proxyFillOf(px[k].hash, px[k].logs, RELAY_PROXIES.get(RELAY_PROXY)!);
 
 test("proxyFillOf: the executor delivers to the buyer, paid in wrapped ETH", () => {
   const f = pf("executor")!;
@@ -66,6 +66,11 @@ test("proxyFillOf: a v4 pool paid in native ETH delivers to the buyer; the pool'
   const f = pf("nativeEth")!;
   assert.equal(f.recipient, "0x8553d75d0afb8437394fab68cd0c3a8e447ded79");
   assert.equal(f.usdgIn, 0n); assert.ok(f.wethIn > 0n);
+});
+test("proxyFillOf: the 4.0 proxy's fill is its buyer's; a wallet's own sale through the 3.1 proxy is no purchase of the hook that kept a fee", () => {
+  const x = (to: string) => RELAY_PROXIES.get(to)!, f = proxyFillOf(px.v4.hash, px.v4.logs, x("0x6412f2c677a3dba324d30d70744940d0f9ca17d6"))!;
+  assert.ok(f.recipient.startsWith("0x1efa2ef742")); assert.equal(Number(f.usdgIn) / 1e6 > 19 && Number(f.usdgIn) / 1e6 < 20, true);
+  assert.equal(proxyFillOf(px.v31sale.hash, px.v31sale.logs, x("0x5567954cd026cebfe486062cb75848e0f1c12e58")), null);
 });
 test("proxyFillOf: a WETH-only delivery (bridged ETH) is no token buy", () => {
   assert.equal(pf("wethOnly"), null);
