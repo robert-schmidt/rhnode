@@ -61,7 +61,8 @@ export function throughLegs<L extends Leg>(legs: L[]): L[] {
 }
 
 /** PURE. The fills of a tx that no swap log tells: an address that is neither an actor nor a venue we decode (known: the contracts
- *  that logged the tx's swaps), that took one token and gave USDG or WETH for it, or the other way round, and moved nothing else.
+ *  that logged the tx's swaps), that took one token and gave USDG or WETH for it (or both: a fill each, by their worth; $26,600 of a
+ *  $76,668 purchase, 2026-12-24), or the other way round, and moved nothing else.
  *  One that gave another coin for it: both coins' legs, without a worth (throughLegs).
  *  Market makers that settle by order log an id without amounts (0xe6fb1178…, one of three parts of a sale: $26,034 kept of
  *  $40,532 paid; ~600 sales a day were short, 2027-01-01). Routers pass everything on, so they net to nothing. */
@@ -77,10 +78,12 @@ export function makerLegs(transfers: Transfer[], known: Set<string>, ethUsd: num
     const moved = [...m].filter(([, x]) => x.n !== 0n);
     if (moved.length === 2 && moved.every(([t]) => t !== USDG && t !== WETH) && (moved[0][1].n > 0n) !== (moved[1][1].n > 0n))
       for (const [[t, x], [other]] of [moved, [...moved].reverse()]) out.push({ log_index: moved[0][1].at, token: t, quote: other, token_delta: (-x.n).toString(), usd: null, quote_amount: 0 });
-    const q = moved.find(([t]) => t === USDG || t === WETH), k = moved.find(([t]) => t !== USDG && t !== WETH);
-    if (moved.length !== 2 || !q || !k || (q[1].n > 0n) === (k[1].n > 0n)) continue;
-    const amount = Math.abs(Number(q[1].n)) / (q[0] === USDG ? 1e6 : 1e18), usd = q[0] === USDG ? amount : amount * ethUsd;
-    if (usd > 0) out.push({ log_index: k[1].at, token: k[0], quote: q[0], token_delta: (-k[1].n).toString(), usd, quote_amount: amount });
+    const money = moved.filter(([t]) => t === USDG || t === WETH), [k, more] = moved.filter(([t]) => t !== USDG && t !== WETH);
+    if (!k || more || !money.length || money.some(([, x]) => (x.n > 0n) === (k[1].n > 0n))) continue;
+    const paid = money.map(([t, x]) => { const amount = Math.abs(Number(x.n)) / (t === USDG ? 1e6 : 1e18); return { quote: t, amount, usd: t === USDG ? amount : amount * ethUsd }; });
+    const all = paid.reduce((a, p) => a + p.usd, 0), parts = paid.map((p) => (-k[1].n * BigInt(Math.round((1e9 * p.usd) / (all || 1)))) / 1_000_000_000n);
+    parts[0] = -k[1].n - parts.slice(1).reduce((a, x) => a + x, 0n); // exactly what the coin moved
+    paid.forEach((p, i) => { if (p.usd > 0) out.push({ log_index: k[1].at, token: k[0], quote: p.quote, token_delta: parts[i].toString(), usd: p.usd, quote_amount: p.amount }); });
   }
   return out;
 }

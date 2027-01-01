@@ -88,6 +88,10 @@ test("a market maker's part of a split sale is valued by what it paid; routers, 
   assert.deepEqual(makers, [{ log_index: 6 - 1, token: TOKEN, quote: USDG, token_delta: "-320", usd: 14_499, quote_amount: 14_499 }]);
   assert.equal(short(before, legs).length, 1);
   assert.equal(tradesOfTx(A, xs, withMakers(before, legs, makers), [])[0].usd, 40_533);
+  // one that was paid in USDG and WETH for its coins (0x17c57119…): a fill each, the coins shared out by worth
+  const both = makerLegs([tr(1, TOKEN, MAKER, A, 400n), tr(2, USDG, A, MAKER, 9_000_000n), tr(3, WETH, A, MAKER, 10n ** 15n)], new Set([A]), 3000);
+  assert.deepEqual(both, [{ log_index: 1, token: TOKEN, quote: USDG, token_delta: "300", usd: 9, quote_amount: 9 }, { log_index: 1, token: TOKEN, quote: WETH, token_delta: "100", usd: 3, quote_amount: 0.001 }]);
+  assert.deepEqual(makerLegs([tr(1, TOKEN, MAKER, A, 400n), tr(2, USDG, MAKER, A, 9_000_000n), tr(3, WETH, A, MAKER, 10n ** 15n)], new Set([A]), 3000), []); // gave one, took the other
   // the swaps cover the sale already: a maker's leg is never added on top
   const full = [px(4, -900n, 40_000, USDG, 40_000)];
   assert.deepEqual(withMakers(tradesOfTx(A, xs, full, []), full, makers), full);
