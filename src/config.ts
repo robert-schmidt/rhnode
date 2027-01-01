@@ -126,5 +126,8 @@ export const cfg = {
     username: env.CLICKHOUSE_USER ?? "rhnode",
     password: env.CLICKHOUSE_PASSWORD ?? "",
     database: env.CLICKHOUSE_DB ?? "rhnode",
+    // query_log keeps a query's end (time, rows, CPU, error), not its start too: nobody reads the start rows, half of 11M a day, and
+    // merging that log was a fifth of all the disk reads and writes of merges (120 of 577 GiB read in 24 h, 2026-12-31).
+    clickhouse_settings: { log_queries_min_type: "QUERY_FINISH" as const },
   },
 };

@@ -126,7 +126,7 @@ async function build(up: Up, t: string, blocks: number, n: number, minutes: numb
     rows<{ block: string; source: string; deployer: string; detail: string }>(
       "SELECT block, source, deployer, detail FROM kept_launches FINAL WHERE token = {t:String} AND kind = 'launch' AND sign = 1 ORDER BY block LIMIT 1", { t }),
     rows<{ pool: string; hooks: string; created_block: string }>(
-      "SELECT pool, hooks, created_block FROM pools FINAL WHERE token0 = {t:String} OR token1 = {t:String}", { t }),
+      "SELECT pool, hooks, created_block FROM pools FINAL PREWHERE token0 = {t:String} OR token1 = {t:String}", { t }),
     rows<{ deployer: string; block: string }>("SELECT deployer, block FROM contracts FINAL WHERE address = {t:String}", { t }),
     rows<{ b: string }>("SELECT max(block) AS b FROM ctl_cursors FINAL WHERE name = 'tip'"),
   ]);
