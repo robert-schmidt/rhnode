@@ -6,8 +6,9 @@
 // - before go-live: hist_relay (→ kept_relay forever, as the history pass writes it), and the buy in hist_trades for
 //   the blocks hist_trades covers (the week before go-live).
 // ETH/USD: per chunk, the last 1-minute close of WETH/ETH against USDG in agg_candles_1m before its last fill.
-// Idempotent per chunk (dedup tokens by block range). `node src/tools/relay-proxy-backfill.ts <goLive> <to> [from]`; exits when done. `to` must be the
-// last block before ingest decoded the proxy path: an overlap would count those buys twice in agg_wallet_token.
+// A tx whose fill is stored already is not read, and a buyer's stored trade of the tx stands, so it can run again after a fix of
+// proxyFillOf (2027-01-01: pools paid in native ETH) over blocks that ingest decoded. DRY=1 writes nothing.
+// `node src/tools/relay-proxy-backfill.ts <goLive> <to> [from]`; exits when done.
 import { cfg } from "../config.ts";
 import { insert, rows, workload } from "../ch.ts";
 import { NATIVE_ETH, USDG, WETH } from "../chain/constants.ts";
@@ -20,7 +21,7 @@ type Tx = { block: number; tx_index: number; hash: string; time: number; keep: n
 const up = upstream(cfg.upstreamHttp, { attempts: 4, timeoutMs: 120_000, ordered: true });
 const [goLive, to] = [Number(process.argv[2]), Number(process.argv[3])];
 if (!(goLive > 0 && to > goLive)) throw new Error("usage: relay-proxy-backfill.ts <goLive> <to>");
-const CHUNK = 100_000, PAR = 16;
+const CHUNK = 10_000, PAR = 16, DRY = process.env.DRY === "1"; // ~18 minutes: one ETH/USD serves a chunk
 const hex = (n: number) => "0x" + n.toString(16);
 
 async function pool<T, R>(xs: T[], f: (x: T) => Promise<R>): Promise<R[]> {
@@ -34,11 +35,12 @@ await workload.run("bulk", async () => {
   const [h] = await rows<{ b: string }>("SELECT toString(min(block)) AS b FROM hist_trades");
   const histFrom = Number(h?.b || goLive);
   const [f0] = await rows<{ b: string }>("SELECT toString(min(block)) AS b FROM idx_wallet_txs WHERE wallet = {p:String}", { p: RELAY_PROXY });
-  const sum = { txs: 0, fills: 0, trades: 0 }, t0 = Date.now();
+  const sum = { txs: 0, fills: 0, trades: 0, usd: 0 }, wallets = new Set<string>(), t0 = Date.now();
   for (let a = Number(process.argv[4] ?? f0.b); a <= to; a += CHUNK) {
     const b = Math.min(to, a + CHUNK - 1);
     const ix = await rows<{ bk: string; tx_index: number }>(
-      "SELECT toString(block) AS bk, tx_index FROM idx_wallet_txs WHERE wallet = {p:String} AND block BETWEEN {a:UInt64} AND {b:UInt64} ORDER BY block, tx_index",
+      `SELECT DISTINCT toString(i.block) AS bk, i.tx_index AS tx_index FROM idx_wallet_txs AS i WHERE i.wallet = {p:String} AND i.block BETWEEN {a:UInt64} AND {b:UInt64}
+         AND (i.block, i.tx_index) NOT IN (SELECT r.block, r.tx_index FROM kept_relay AS r WHERE r.block BETWEEN {a:UInt64} AND {b:UInt64}) ORDER BY i.block, i.tx_index`,
       { p: RELAY_PROXY, a, b });
     if (!ix.length) continue;
     // hash, time, keep: raw_txs from go-live (14 days), else the node
@@ -72,12 +74,19 @@ await workload.run("bulk", async () => {
     const above = (x: { block: number }) => x.block >= goLive;
     const [rA, rB] = [relay.filter((r) => (r.block as number) >= goLive), relay.filter((r) => (r.block as number) < goLive)];
     const [tA, tB] = [fillsAt.filter(above).map(trade), fillsAt.filter((x) => !above(x) && x.block >= histFrom).map(trade)];
-    const tag = `relayproxy:${a}-${b}`;
+    const key = (t: { tx_hash: string; wallet: string; token: string }) => `${t.tx_hash}.${t.wallet}.${t.token}`;
+    const has = new Set((tA.length ? await rows<{ tx_hash: string; wallet: string; token: string }>(
+      `SELECT tx_hash, wallet, token FROM kept_trades WHERE wallet IN {w:Array(String)} AND block BETWEEN {a:UInt64} AND {b:UInt64}
+       UNION ALL SELECT tx_hash, wallet, token FROM ev_trades WHERE wallet IN {w:Array(String)} AND block BETWEEN {a:UInt64} AND {b:UInt64}`, { w: [...new Set(tA.map((t) => t.wallet))], a, b }) : []).map(key));
+    const fresh = tA.filter((t) => !has.has(key(t)));
+    sum.txs += txs.length; sum.fills += relay.length; sum.trades += fresh.length + tB.length; sum.usd += fresh.reduce((s, t) => s + t.usd, 0);
+    for (const t of fresh) wallets.add(t.wallet);
+    if (DRY) { if (((a - Number(process.argv[4] ?? f0.b)) / CHUNK) % 20 === 0) console.log(JSON.stringify({ to: b, ...sum, usd: Math.round(sum.usd), wallets: wallets.size })); continue; }
+    const tag = `relayproxy2:${a}-${b}`;
     await insert("ev_relay", rA, `${tag}:relay`); await insert("hist_relay", rB, `${tag}:hrelay`);
-    await insert("ev_trades", tA, `${tag}:trades`); await insert("hist_trades", tB, `${tag}:htrades`);
-    sum.txs += txs.length; sum.fills += relay.length; sum.trades += tA.length + tB.length;
-    console.log(JSON.stringify({ at: new Date().toISOString(), from: a, to: b, txs: txs.length, fills: relay.length, live: rA.length, hist: rB.length, trades: tA.length + tB.length, ethUsd, s: Math.round((Date.now() - t0) / 1000) }));
+    await insert("ev_trades", fresh, `${tag}:trades`); await insert("hist_trades", tB, `${tag}:htrades`);
+    console.log(JSON.stringify({ at: new Date().toISOString(), from: a, to: b, txs: txs.length, fills: relay.length, live: rA.length, hist: rB.length, trades: fresh.length + tB.length, ethUsd, s: Math.round((Date.now() - t0) / 1000) }));
   }
-  console.log(JSON.stringify({ done: true, ...sum, histFrom, s: Math.round((Date.now() - t0) / 1000) }));
+  console.log(JSON.stringify({ done: true, ...sum, usd: Math.round(sum.usd), wallets: wallets.size, histFrom, s: Math.round((Date.now() - t0) / 1000) }));
 });
 process.exit(0);

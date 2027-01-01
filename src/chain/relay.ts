@@ -64,6 +64,9 @@ export function proxyFillOf(hash: string, logs: Log[]): ChainFill | null {
   const x = RELAY_EXECUTOR, transfers = logs.filter((l) => l.topics?.[0]?.toLowerCase() === TRANSFER && l.topics.length >= 3);
   // not the zero address: WETH minted to the executor and burned again to pay an ETH pool is still the solver's money
   const paid = new Set(transfers.filter((l) => addr(l.topics[1]) === x && !/^0x0{40}$/.test(addr(l.topics[2]))).map((l) => addr(l.topics[2])));
+  // WETH burned by the executor: it paid its pools in native ETH, which logs no Transfer to them (a v4 pool then hands the coin
+  // straight to the buyer: 60 of 60 such fills were missed, 2027-01-01)
+  if (transfers.some((l) => l.address.toLowerCase() === weth && addr(l.topics[1]) === x && /^0x0{40}$/.test(addr(l.topics[2])))) for (const p of swappers(logs)) paid.add(p);
   const senders = new Set([...transfers.map((l) => addr(l.topics[1])), ...swappers(logs)]);
   let usdgIn = 0n, wethIn = 0n;
   const outs: Log[] = [];

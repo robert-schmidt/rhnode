@@ -62,10 +62,15 @@ test("proxyFillOf: WETH minted and burned again to pay an ETH pool still counts 
   assert.equal(f.recipient, "0x37d7991ae87f4f739dfb6a65bae30eca71a0fbeb");
   assert.equal(f.wethIn, 11060946795868913n);
 });
+test("proxyFillOf: a v4 pool paid in native ETH delivers to the buyer; the pool's hook keeps a little", () => {
+  const f = pf("nativeEth")!;
+  assert.equal(f.recipient, "0x8553d75d0afb8437394fab68cd0c3a8e447ded79");
+  assert.equal(f.usdgIn, 0n); assert.ok(f.wethIn > 0n);
+});
 test("proxyFillOf: a WETH-only delivery (bridged ETH) is no token buy", () => {
   assert.equal(pf("wethOnly"), null);
 });
-test("fillOf on the routers misses all four proxy fills (why proxyFillOf exists)", () => {
+test("fillOf on the routers misses all the proxy fills (why proxyFillOf exists)", () => {
   for (const k of Object.keys(px)) for (const r of [RELAY_ROUTER_V32, RELAY_ROUTER]) assert.equal(fillOf(px[k].hash, px[k].logs, r), null);
 });
 
