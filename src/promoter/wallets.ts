@@ -2,7 +2,8 @@
 // more than WALLET_MAX_TXS_DAY txs a day over raw_txs). Kept means: watched from now on (ctl_watchlists 'requested',
 // so ingest keeps its txs, logs and trades forever), and its txs still in raw_txs copied into kept_txs (its trades into
 // kept_trades), so kept_txs holds every tx from/to/created by it from `floor` (the oldest raw block) on.
-// (A sign -1 trade with keep 0 is a duplicate's correction, src/tools/dedupe-trades.ts: it never reaches kept_trades.)
+// (A sign -1 trade with keep 0 takes back a duplicate or a wrong value, src/tools/dedupe-trades.ts, trades-refill.ts: the copy
+// takes what is left of each trade. It took every sign 1 row until 2027-01-01, and a corrected trade could get its old value back.)
 // Its ERC-20 transfers need nothing: kept_transfers holds all of them. Logs and receipts of older txs come from the node.
 // ponytail: history below the oldest raw block needs full blocks from our node; add that scan once Nitro is synced.
 import { ch, command, rows, workload } from "../ch.ts";
@@ -49,13 +50,19 @@ export async function indexWallets(ws: string[]): Promise<State[]> {
       // the bulk workload; an ordinary hour is 163 copies and 11 CPU-seconds, so two threads cost the common copy nothing.
       await command(`INSERT INTO kept_txs SELECT * REPLACE (bitOr(keep, ${KEEP.WATCH_WALLET}) AS keep) FROM raw_txs
         WHERE (block, tx_index) IN (SELECT block, tx_index FROM idx_wallet_txs WHERE wallet = {w:String} AND block >= {lo:UInt64}) AND ${TOUCH} SETTINGS max_threads = 2`, { w, lo: Number(s.lo) });
-      await command(`INSERT INTO kept_trades SELECT * REPLACE (bitOr(keep, ${KEEP.WATCH_WALLET}) AS keep) FROM ev_trades WHERE wallet = {w:String} AND NOT (sign = -1 AND keep = 0)`, { w });
+      await command(`INSERT INTO kept_trades ${KEPT_TRADES}`, { w });
       await save([x]);
     }
   }
   await save(out.filter((x) => x.status !== "indexed"));
   return out;
 }
+
+/** A wallet's trades as they stand: a row and its sign -1 copy cancel out, whatever their keep. */
+export const KEPT_TRADES = `SELECT t.block, t.tx_index, t.tx_hash, t.time, t.wallet, t.token, t.side, t.amount, t.usd, argMax(t.eth, t.sign) AS eth, t.via,
+  bitOr(max(t.keep), ${KEEP.WATCH_WALLET}) AS keep, toInt8(1) AS sign, t.priced
+  FROM ev_trades AS t WHERE t.wallet = {w:String}
+  GROUP BY t.block, t.tx_index, t.tx_hash, t.time, t.wallet, t.token, t.side, t.amount, t.usd, t.via, t.priced HAVING sum(t.sign) > 0`;
 
 export function walletWorker(): Promise<never> {
   return workload.run("bulk/slow", walletLoop);
