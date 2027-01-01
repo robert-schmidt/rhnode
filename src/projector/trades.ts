@@ -136,8 +136,8 @@ export async function tradesIn(from: number, to: number, o?: Only, unpriced: (Le
     AND (tx_hash IN (SELECT tx_hash FROM ev_prices WHERE block > {from:UInt64} AND block <= {to:UInt64} AND ${inSpan()}) OR tx_hash IN {u:Array(String)})`;
   const transfers = byTx(await rows<Transfer & { tx_hash: string }>(
     `SELECT tx_hash, log_index, token, \`from\`, \`to\`, toString(amount) AS amount FROM ev_transfers WHERE standard = 'erc20' AND sign = 1 AND ${inRange}`, r));
-  const prices = byTx([...(await rows<Leg & { tx_hash: string; quote_delta: string }>(
-    `SELECT tx_hash, log_index, token, quote, toString(token_delta) AS token_delta, toString(quote_delta) AS quote_delta, usd, quote_amount FROM ev_prices WHERE sign = 1 AND ${inRange}`, r)).flatMap(bothLegs), ...unpriced]);
+  const prices = byTx([...(await rows<Leg & { tx_hash: string; quote_delta: string; eth_usd: number }>(
+    `SELECT tx_hash, log_index, token, quote, toString(token_delta) AS token_delta, toString(quote_delta) AS quote_delta, usd, quote_amount, eth_usd FROM ev_prices WHERE sign = 1 AND ${inRange}`, r)).flatMap(bothLegs), ...unpriced]);
   const ops = byTx(await rows<UserOp & { tx_hash: string }>(
     `SELECT tx_hash, log_index, concat('0x', substring(topic2, 27)) AS sender FROM raw_logs WHERE topic0 = {uoe:String} AND ${inRange} ORDER BY log_index`,
     { ...r, uoe: USER_OP_EVENT }));
@@ -147,12 +147,11 @@ export async function tradesIn(from: number, to: number, o?: Only, unpriced: (Le
   // Sales and purchases that our swaps explain only in part: the rest may be a market maker's fill (~1% of the txs)
   const part = txs.filter((tx) => short(got.get(tx.tx_hash)!, prices.get(tx.tx_hash) ?? []).length);
   for (let i = 0; i < part.length; i += 1_000) {
-    const slice = part.slice(i, i + 1_000), venues = byTx(await rows<{ tx_hash: string; emitter: string; e: number }>(
-      `SELECT s.tx_hash AS tx_hash, s.emitter AS emitter, (SELECT argMax(eth_usd, block) FROM ev_prices WHERE block > {from:UInt64} - 10000 AND block <= {to:UInt64} AND eth_usd > 0) AS e
-       FROM ev_swaps AS s WHERE s.block > {from:UInt64} AND s.block <= {to:UInt64} AND ${inSpan("s.time")} AND s.sign = 1 AND s.tx_hash IN {h:Array(String)}`, { ...r, h: slice.map((t) => t.tx_hash) }));
+    const slice = part.slice(i, i + 1_000), venues = byTx(await rows<{ tx_hash: string; emitter: string }>(
+      `SELECT tx_hash, emitter FROM ev_swaps WHERE block > {from:UInt64} AND block <= {to:UInt64} AND ${inSpan()} AND sign = 1 AND tx_hash IN {h:Array(String)}`, { ...r, h: slice.map((t) => t.tx_hash) }));
     for (const tx of slice) {
-      const v = venues.get(tx.tx_hash) ?? [], legs = prices.get(tx.tx_hash) ?? [], actors = ops.get(tx.tx_hash)?.map((o) => o.sender) ?? [tx.signer];
-      got.set(tx.tx_hash, of(tx, withMakers(got.get(tx.tx_hash)!, legs, makerLegs(transfers.get(tx.tx_hash) ?? [], new Set([...actors, ...v.map((x) => x.emitter)]), Number(v[0]?.e ?? 0)))));
+      const v = venues.get(tx.tx_hash) ?? [], legs = prices.get(tx.tx_hash) ?? [], eth = Math.max(0, ...legs.map((l) => (l as { eth_usd?: number }).eth_usd ?? 0)), actors = ops.get(tx.tx_hash)?.map((o) => o.sender) ?? [tx.signer];
+      got.set(tx.tx_hash, of(tx, withMakers(got.get(tx.tx_hash)!, legs, makerLegs(transfers.get(tx.tx_hash) ?? [], new Set([...actors, ...v.map((x) => x.emitter)]), eth))));
     }
   }
 
@@ -166,12 +165,14 @@ export async function tradesIn(from: number, to: number, o?: Only, unpriced: (Le
   }
   if (o) return out;
   // Relay fills: the recipient bought, paid in USDG and/or WETH on the solver's side.
+  const fills = await rows<{ block: string; tx_index: number; tx_hash: string; time: string; recipient: string; token: string; amount: string; usdg_in: string; weth_in: string; keep: number }>(
+    `SELECT block, tx_index, tx_hash, time, recipient, token, toString(amount) AS amount, toString(usdg_in) AS usdg_in, toString(weth_in) AS weth_in, keep
+     FROM ev_relay WHERE block > {from:UInt64} AND block <= {to:UInt64} AND ${inSpan()} AND sign = 1`, r);
+  if (!fills.length) return out; // most rounds: no fill, no need of the price below (a day read per range in trades-refill.ts: a core, 2027-01-01)
   // The last day first (a day partition or two instead of all of raw), then everything.
   const lastEthUsd = (bound: string) => rows<{ p: number }>(`SELECT eth_usd AS p FROM ev_prices WHERE block <= {to:UInt64} AND eth_usd > 0 ${bound} ORDER BY block DESC LIMIT 1`, r);
   const ethUsd = Number(((await lastEthUsd("AND time >= toDateTime({t1:UInt32}) - INTERVAL 1 DAY"))[0] ?? (await lastEthUsd(""))[0])?.p ?? 0);
-  for (const f of await rows<{ block: string; tx_index: number; tx_hash: string; time: string; recipient: string; token: string; amount: string; usdg_in: string; weth_in: string; keep: number }>(
-    `SELECT block, tx_index, tx_hash, time, recipient, token, toString(amount) AS amount, toString(usdg_in) AS usdg_in, toString(weth_in) AS weth_in, keep
-     FROM ev_relay WHERE block > {from:UInt64} AND block <= {to:UInt64} AND ${inSpan()} AND sign = 1`, r)) {
+  for (const f of fills) {
     // a recipient who signed the fill and bought through a priced swap (a curve, a pool) has its trade already
     if (out.some((t) => t.tx_hash === f.tx_hash && t.wallet === f.recipient && t.token === f.token)) continue;
     out.push({ block: f.block, tx_index: f.tx_index, tx_hash: f.tx_hash, time: f.time, wallet: f.recipient, token: f.token, side: "buy",
