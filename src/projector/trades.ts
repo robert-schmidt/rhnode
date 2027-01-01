@@ -159,6 +159,39 @@ export function tradesOfTx(signer: string, transfers: Transfer[], prices: Leg[],
   return out;
 }
 
+/** v4 hooks that keep a fee out of the money side of a swap. The pool logs the amount before it, so a sale was worth 1-6% more
+ *  than it paid and a purchase cost less than it took (4 in 10 sales for ETH, 2027-01-01). Each tells its fee in a log of its own;
+ *  currency: the data word that names the coin (none: ETH), fee: the words that add up to it. Only these contracts, each checked
+ *  against what moved (raw_traces): any pool's hook can log what it likes. ponytail: a list; trade-check finds the next one. */
+export const HOOK_FEES: Record<string, { topic: string; pool: boolean; currency?: number; fee: number[] }> = {
+  "0xe5e702641ea86f4ae6cc3cdaed2b886f976be044": { topic: "0xc532c43b3423e14ef72748f1c8291238829ca0af8ba9b67975ad1483485a4b4d", pool: true, currency: 0, fee: [1, 2] }, // Pons
+  "0xb496109611aafb4f4b3792fff19f7bc80e5d65cc": { topic: "0xc532c43b3423e14ef72748f1c8291238829ca0af8ba9b67975ad1483485a4b4d", pool: true, currency: 0, fee: [1, 2] },
+  "0x15e5e7206c661a1e881f5cd33a94eaf2328fa8cc": { topic: "0x7edb776720525c439f21754273aa041d1d10d0df5bb888af96f08ce359b373cb", pool: true, currency: 0, fee: [1] },
+  "0x0af57f62982d03066ef917acad87f771c06528ec": { topic: "0x639358c9dfe96c6ea2ec519dc28116a00338fb17bf39881403037495072376ce", pool: true, fee: [2, 3, 4] },
+  "0xb17f8f2028325be1ec3e2157e215c4107eae9fec": { topic: "0x68007815d9d398485be662c351b4cdcf4c613f5e29d03eecc6ef2e0a74eabf2e", pool: false, currency: 0, fee: [1] },
+};
+export type FeeLog = { log_index: number; address: string; topic1: string; data: string };
+
+/** PURE. The tx's legs at what the trader got or gave, the hooks' fees (HOOK_FEES) taken into account. A fee belongs to the nearest
+ *  swap of its pool against its coin that has none yet: some hooks log it before the swap, some after. */
+export function afterFees<L extends Leg & { pool: string; quote_delta: string }>(legs: L[], logs: FeeLog[]): L[] {
+  const out = [...legs], taken = new Set<number>();
+  for (const f of logs) {
+    const h = HOOK_FEES[f.address], word = (i: number) => f.data.slice(2 + 64 * i, 66 + 64 * i);
+    if (!h || f.data.length < 2 + 64 * (Math.max(...h.fee) + 1)) continue;
+    const coin = h.currency === undefined ? NATIVE_ETH : `0x${word(h.currency).slice(24)}`, fee = Number(h.fee.reduce((a, i) => a + BigInt(`0x${word(i)}`), 0n));
+    const far = (i: number) => Math.abs(legs[i].log_index - f.log_index);
+    const i = legs.flatMap((l, j) => (!taken.has(j) && l.quote === coin && (h.pool ? l.pool === f.topic1 : l.pool.length === 66) ? [j] : [])).sort((a, b) => far(a) - far(b))[0];
+    if (i === undefined) continue;
+    taken.add(i);
+    const l = legs[i], share = fee / Math.abs(Number(l.quote_delta));
+    if (!(share > 0 && share < 0.5)) continue;
+    const k = BigInt(l.token_delta) < 0n ? 1 - share : 1 + share;
+    out[i] = { ...l, usd: l.usd === null ? null : l.usd * k, quote_amount: l.quote_amount * k };
+  }
+  return out;
+}
+
 /** Services that buy a coin with their own money for a wallet that paid them elsewhere; its trade gets via "for:<contract>".
  *  Only ones someone looked at (scripts: many buyers, many coins, one buyer a tx): a rule for every such tx would let
  *  anyone buy a coin "for" a known wallet and have it read as that wallet's purchase. */
@@ -226,17 +259,22 @@ export async function tradesIn(from: number, to: number, o?: Only, unpriced: Unp
     AND (tx_hash IN (SELECT tx_hash FROM ev_prices WHERE block > {from:UInt64} AND block <= {to:UInt64} AND ${inSpan()}) OR tx_hash IN {u:Array(String)})`;
   const transfers = byTx(await rows<Transfer & { tx_hash: string }>(
     `SELECT tx_hash, log_index, token, \`from\`, \`to\`, toString(amount) AS amount FROM ev_transfers WHERE standard = 'erc20' AND sign = 1 AND ${inRange}`, r));
-  const prices = byTx([...(await rows<Leg & { tx_hash: string; quote_delta: string; eth_usd: number }>(
-    `SELECT tx_hash, log_index, token, quote, toString(token_delta) AS token_delta, toString(quote_delta) AS quote_delta, usd, quote_amount, eth_usd FROM ev_prices WHERE sign = 1 AND ${inRange}`, r)).flatMap(bothLegs), ...unpriced]);
+  // the logs that say who acted (userOps) and what the hooks kept, in one read
+  const logs = await rows<FeeLog & { tx_hash: string; sender: string }>(
+    `SELECT tx_hash, log_index, address, topic1, if(topic0 = {uoe:String}, concat('0x', substring(topic2, 27)), '') AS sender, if(topic0 = {uoe:String}, '', data) AS data
+     FROM raw_logs WHERE (topic0 = {uoe:String} OR (address IN {hooks:Array(String)} AND topic0 IN {fees:Array(String)})) AND sign = 1 AND ${inRange} ORDER BY log_index`,
+    { ...r, uoe: USER_OP_EVENT, hooks: Object.keys(HOOK_FEES), fees: [...new Set(Object.values(HOOK_FEES).map((h) => h.topic))] });
+  const ops = byTx(logs.filter((l) => l.sender)), fees = byTx(logs.filter((l) => !l.sender));
+  const swaps = byTx(await rows<Leg & { tx_hash: string; pool: string; quote_delta: string; eth_usd: number }>(
+    `SELECT tx_hash, log_index, pool, token, quote, toString(token_delta) AS token_delta, toString(quote_delta) AS quote_delta, usd, quote_amount, eth_usd FROM ev_prices WHERE sign = 1 AND ${inRange}`, r));
+  for (const [h, f] of fees) if (swaps.has(h)) swaps.set(h, afterFees(swaps.get(h)!, f));
+  const prices = byTx([...[...swaps.values()].flat().flatMap(bothLegs), ...unpriced]);
   for (const [h, legs] of prices) if (legs.some((l) => !(l.quote in QUOTE_DECIMALS))) prices.set(h, throughLegs(legs));
   const back = [...prices].filter(([, legs]) => twoWay(legs)).map(([h]) => h);
   for (let i = 0; i < back.length; i += 1_000)
     for (const s of await rows<{ tx_hash: string; log_index: number; sender: string }>(
       `SELECT tx_hash, log_index, sender FROM ev_swaps WHERE block > {from:UInt64} AND block <= {to:UInt64} AND ${inSpan()} AND sign = 1 AND tx_hash IN {h:Array(String)}`, { ...r, h: back.slice(i, i + 1_000) }))
       for (const l of prices.get(s.tx_hash)!) if (l.log_index === s.log_index) l.sender = s.sender;
-  const ops = byTx(await rows<UserOp & { tx_hash: string }>(
-    `SELECT tx_hash, log_index, concat('0x', substring(topic2, 27)) AS sender FROM raw_logs WHERE topic0 = {uoe:String} AND ${inRange} ORDER BY log_index`,
-    { ...r, uoe: USER_OP_EVENT }));
 
   // called by someone else, and its balance of a traded token changed: a wallet an app operates, or a bot's own contract
   const moved = txs.filter((tx) => tx.callee && tx.callee !== tx.signer && !ops.has(tx.tx_hash)
