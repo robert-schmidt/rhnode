@@ -5,13 +5,17 @@
 // - a plain tx: its signer;
 // - an ERC-4337 bundle (EntryPoint): each userOp's sender. The EntryPoint emits an op's own logs and then its
 //   UserOperationEvent, so an op owns the logs after the previous UserOperationEvent up to its own;
+// - a tx sent TO a wallet by someone else, the wallet being an EIP-7702 delegated account (code 0xef0100 + delegate): an app
+//   operates the wallet, which acted as a userOp's sender does (via 'userop' too). Any other contract called is no wallet;
 // - a Relay fill: the recipient (they paid on another chain; ev_relay says how much in USDG/WETH).
 // A trade needs both: a swap of the token in the actor's segment AND a net change in the actor's own balance of it.
 // A router or solver moving tokens for someone else changes nothing of its own and isn't a trade. A swap the projector
 // couldn't price (a token/token pool without a bridge, unknown decimals) still makes the trade: priced = 0, its usd and
 // eth unknown (written as 0; GET /v1/trades says null). agg_wallet_token sums priced trades only (migration 034).
 import { insert, inSpan, rows, span } from "../ch.ts";
+import { cfg } from "../config.ts";
 import { NATIVE_ETH, USDG, WETH } from "../chain/constants.ts";
+import { upstream } from "../chain/upstream.ts";
 import { bothLegs, onlySql, type Leg, type Only } from "./prices.ts";
 
 export const USER_OP_EVENT = "0x49628fd1471006c1482da88028e9ce4dbb080b815c9b0344d39e5a8e6ec1419f";
@@ -69,19 +73,18 @@ export function withMakers(trades: Trade[], legs: Leg[], makers: Leg[]): Leg[] {
   return [...legs, ...new Set(add)];
 }
 
-/** PURE. One tx → its trades. */
-export function tradesOfTx(signer: string, transfers: Transfer[], prices: Leg[], userOps: UserOp[]): Trade[] {
+/** PURE. One tx → its trades. wallet: the delegated account the tx was sent to by its signer, if it is one (operated()). */
+export function tradesOfTx(signer: string, transfers: Transfer[], prices: Leg[], userOps: UserOp[], wallet?: string): Trade[] {
   // An actor's logs: a signer's whole tx, or all of a sender's userOps. A sender with several ops in one bundle gets
   // one trade per token, netted over them as a signer's swaps are, so (tx, wallet, token) names one trade: the trade
   // tables, GET /v1/trades' cursor and its clients all key on it (2026-11-19: two ops of one sender sold the same
   // token in one bundle and made two rows with one key).
-  const via = userOps.length ? "userop" as const : "swap" as const;
   const actors = new Map<string, { lo: number; hi: number }[]>();
-  if (!userOps.length) actors.set(signer, [{ lo: -1, hi: Infinity }]);
+  if (!userOps.length) for (const a of wallet ? [signer, wallet] : [signer]) actors.set(a, [{ lo: -1, hi: Infinity }]);
   userOps.forEach((op, i) => (actors.get(op.sender) ?? actors.set(op.sender, []).get(op.sender)!).push({ lo: i ? userOps[i - 1].log_index : -1, hi: op.log_index }));
   const out: Trade[] = [];
   for (const [actor, ranges] of actors) {
-    const seg = { actor, via };
+    const seg = { actor, via: userOps.length || actor === wallet ? "userop" as const : "swap" as const };
     const inSeg = (l: { log_index: number }) => ranges.some((r) => l.log_index > r.lo && l.log_index < r.hi);
     const swaps = prices.filter(inSeg);
     for (const token of new Set(swaps.map((p) => p.token))) {
@@ -106,6 +109,16 @@ export function tradesOfTx(signer: string, transfers: Transfer[], prices: Leg[],
   return out;
 }
 
+const delegated = new Map<string, boolean>();
+/** Those of the accounts that are EIP-7702 delegated wallets, by their code at the tip: asked once each (a few an hour). */
+export async function operated(accounts: string[], code = (a: string) => (node ??= upstream(cfg.upstreamHttp)).call<string>("eth_getCode", [a, "latest"])): Promise<Set<string>> {
+  if (delegated.size > 200_000) delegated.clear();
+  const ask = [...new Set(accounts)].filter((a) => !delegated.has(a));
+  for (let i = 0; i < ask.length; i += 50) await Promise.all(ask.slice(i, i + 50).map(async (a) => { delegated.set(a, (await code(a)).toLowerCase().startsWith("0xef0100")); }));
+  return new Set(accounts.filter((a) => delegated.get(a)));
+}
+let node: ReturnType<typeof upstream> | undefined;
+
 /** Trades for every tx in (from, to] with a swap, priced (ev_prices) or not (unpriced: derivePrices' legs), plus Relay
  *  fills. only (src/tools/venue-backfill.ts): just txs with a price of that subset and no trade yet, no Relay fills. */
 export async function deriveTrades(from: number, to: number, o?: Only, unpriced: (Leg & { tx_hash: string })[] = []): Promise<number> {
@@ -123,8 +136,8 @@ export async function tradesIn(from: number, to: number, o?: Only, unpriced: (Le
   const u = [...new Set(unpriced.map((l) => l.tx_hash))];
   const r = { from, to, u, ...await span(from, to), ...(o ? { only_pools: o.pools ?? [] } : {}) };
   const only = o ? `${onlySql(o)}) AND hash NOT IN (SELECT tx_hash FROM ev_trades WHERE block > {from:UInt64} AND block <= {to:UInt64} AND ${inSpan()}` : "";
-  const txs = await rows<{ block: string; tx_index: number; tx_hash: string; time: string; signer: string; keep: number }>(
-    `SELECT block, tx_index, hash AS tx_hash, time, \`from\` AS signer, keep FROM raw_txs
+  const txs = await rows<{ block: string; tx_index: number; tx_hash: string; time: string; signer: string; callee: string; keep: number }>(
+    `SELECT block, tx_index, hash AS tx_hash, time, \`from\` AS signer, \`to\` AS callee, keep FROM raw_txs
      WHERE block > {from:UInt64} AND block <= {to:UInt64} AND ${inSpan()}
        AND (hash IN (SELECT tx_hash FROM ev_prices WHERE block > {from:UInt64} AND block <= {to:UInt64} AND ${inSpan()} ${only}) OR hash IN {u:Array(String)})`, r);
   const byTx = <T extends { tx_hash: string }>(xs: T[]) => {
@@ -142,7 +155,12 @@ export async function tradesIn(from: number, to: number, o?: Only, unpriced: (Le
     `SELECT tx_hash, log_index, concat('0x', substring(topic2, 27)) AS sender FROM raw_logs WHERE topic0 = {uoe:String} AND ${inRange} ORDER BY log_index`,
     { ...r, uoe: USER_OP_EVENT }));
 
-  const of = (tx: { tx_hash: string; signer: string }, legs: Leg[]) => tradesOfTx(tx.signer, transfers.get(tx.tx_hash) ?? [], legs, ops.get(tx.tx_hash) ?? []);
+  // called by someone else, and its balance of a traded token changed: a wallet an app operates, or a bot's own contract
+  const moved = txs.filter((tx) => tx.callee && tx.callee !== tx.signer && !ops.has(tx.tx_hash)
+    && tradesOfTx(tx.callee, transfers.get(tx.tx_hash) ?? [], prices.get(tx.tx_hash) ?? [], []).length).map((tx) => tx.callee);
+  const wallets = moved.length ? await operated(moved) : new Set<string>();
+  const walletOf = (tx: { signer: string; callee: string }) => (tx.callee !== tx.signer && wallets.has(tx.callee) ? tx.callee : undefined);
+  const of = (tx: { tx_hash: string; signer: string; callee: string }, legs: Leg[]) => tradesOfTx(tx.signer, transfers.get(tx.tx_hash) ?? [], legs, ops.get(tx.tx_hash) ?? [], walletOf(tx));
   const got = new Map(txs.map((tx) => [tx.tx_hash, of(tx, prices.get(tx.tx_hash) ?? [])]));
   // Sales and purchases that our swaps explain only in part: the rest may be a market maker's fill (~1% of the txs)
   const part = txs.filter((tx) => short(got.get(tx.tx_hash)!, prices.get(tx.tx_hash) ?? []).length);
@@ -150,7 +168,7 @@ export async function tradesIn(from: number, to: number, o?: Only, unpriced: (Le
     const slice = part.slice(i, i + 1_000), venues = byTx(await rows<{ tx_hash: string; emitter: string }>(
       `SELECT tx_hash, emitter FROM ev_swaps WHERE block > {from:UInt64} AND block <= {to:UInt64} AND ${inSpan()} AND sign = 1 AND tx_hash IN {h:Array(String)}`, { ...r, h: slice.map((t) => t.tx_hash) }));
     for (const tx of slice) {
-      const v = venues.get(tx.tx_hash) ?? [], legs = prices.get(tx.tx_hash) ?? [], eth = Math.max(0, ...legs.map((l) => (l as { eth_usd?: number }).eth_usd ?? 0)), actors = ops.get(tx.tx_hash)?.map((o) => o.sender) ?? [tx.signer];
+      const v = venues.get(tx.tx_hash) ?? [], legs = prices.get(tx.tx_hash) ?? [], eth = Math.max(0, ...legs.map((l) => (l as { eth_usd?: number }).eth_usd ?? 0)), actors = ops.get(tx.tx_hash)?.map((o) => o.sender) ?? [tx.signer, walletOf(tx) ?? tx.signer];
       got.set(tx.tx_hash, of(tx, withMakers(got.get(tx.tx_hash)!, legs, makerLegs(transfers.get(tx.tx_hash) ?? [], new Set([...actors, ...v.map((x) => x.emitter)]), eth))));
     }
   }

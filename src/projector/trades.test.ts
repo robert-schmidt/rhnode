@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fillValue, makerLegs, short, tradesOfTx, withMakers } from "./trades.ts";
+import { fillValue, makerLegs, short, tradesOfTx, withMakers, operated } from "./trades.ts";
 import { bothLegs, unpricedLegs } from "./prices.ts";
 import { USDG, WETH } from "../chain/constants.ts";
 
@@ -91,4 +91,15 @@ test("a market maker's part of a split sale is valued by what it paid; routers, 
   // the swaps cover the sale already: a maker's leg is never added on top
   const full = [px(4, -900n, 40_000, USDG, 40_000)];
   assert.deepEqual(withMakers(tradesOfTx(A, xs, full, []), full, makers), full);
+});
+
+test("a wallet that an app operates: the tx is sent to it by another account, and the sale is the wallet's", async () => {
+  const xs = [tr(1, TOKEN, A, POOL, 300n), tr(2, USDG, POOL, A, 7n)], legs = [px(3, -300n, 7, USDG, 7)], relayer = ROUTER;
+  assert.deepEqual(tradesOfTx(relayer, xs, legs, []), []); // all we saw of it until 2027-01-01
+  const [t, ...more] = tradesOfTx(relayer, xs, legs, [], A);
+  assert.deepEqual([t.wallet, t.amount, t.usd, t.via, more.length], [A, -300n, 7, "userop", 0]);
+  let asked = 0;
+  const code = async (a: string) => { asked++; return a === A ? "0xef0100" + "11".repeat(20) : "0x6080"; };
+  assert.deepEqual([...await operated([A, POOL, A], code)], [A]); // a bot's contract is no wallet
+  await operated([A, POOL], code); assert.equal(asked, 2); // known from then on
 });
