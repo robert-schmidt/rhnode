@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fillValue, makerLegs, short, throughLegs, tradesOfTx, withMakers, operated } from "./trades.ts";
+import { boughtFor, fillValue, makerLegs, short, throughLegs, tradesOfTx, withMakers, operated } from "./trades.ts";
 import { bothLegs, unpricedLegs } from "./prices.ts";
 import { USDG, WETH } from "../chain/constants.ts";
 
@@ -158,4 +158,14 @@ test("the same coins through a second pool of the pool's own, and a burn next to
   assert.deepEqual(makerLegs([tr(1, TOKEN, A, Z, 10n), tr(2, USDG, Z, A, 9_000_000n)], new Set([A]), 2000), []);
   // the pool's log says ten times what moved
   assert.equal(tradesOfTx(A, [tr(1, TOKEN, POOL, A, 10n)], [px(2, 100n, 3740)], [])[0].usd, 374);
+});
+
+test("boughtFor: a service's purchase is for the wallet that keeps the most of the coin, not the hook that took a fee nor one that passes it on", () => {
+  const S = "0x5399d94d2cab7c252a6034042e1917a0e5e17a18", HOOK = "0x3333333333333333333333333333333333333333", MU = "0x2222222222222222222222222222222222222222";
+  const xs = [tr(1, USDG, S, POOL, 21_000_000n), tr(2, TOKEN, POOL, HOOK, 1n), tr(4, TOKEN, POOL, A, 99n)], leg = [px(3, 100n, 20)], of = (x: typeof xs, l = leg) => boughtFor(x, l, S).map((t) => [t.wallet, t.token, t.amount, t.usd, t.via]);
+  assert.deepEqual(of(xs), [[A, TOKEN, 99n, 21, `for:${S}`]]);
+  // the hook sells its fee for another coin, in the last swap of the tx
+  assert.deepEqual(of([...xs, tr(6, MU, POOL, HOOK, 5n)], [...leg, { ...px(5, 5n, 0.2), token: MU }]), [[A, TOKEN, 99n, 21, `for:${S}`]]);
+  assert.deepEqual(of([...xs, tr(5, TOKEN, A, ROUTER, 99n)])[0][0], ROUTER);
+  assert.deepEqual(of([tr(1, TOKEN, A, POOL, 99n), tr(2, TOKEN, POOL, A, 99n)]), []);
 });

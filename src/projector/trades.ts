@@ -24,7 +24,7 @@ export const USER_OP_EVENT = "0x49628fd1471006c1482da88028e9ce4dbb080b815c9b0344
 type Transfer = { log_index: number; token: string; from: string; to: string; amount: string };
 type UserOp = { log_index: number; sender: string };
 /** usd and eth null: no swap behind it that went the wallet's way had a price. */
-export type Trade = { wallet: string; token: string; amount: bigint; usd: number | null; eth: number | null; via: "swap" | "userop" };
+export type Trade = { wallet: string; token: string; amount: bigint; usd: number | null; eth: number | null; via: "swap" | "userop" | `for:${string}` };
 
 /** PURE. What a Relay fill cost: the USDG and WETH the solver paid in; when it paid with something else, the tx's own priced
  *  swaps that bought the token, in proportion to the amount (a batch fills several wallets). Neither: no price, never $0
@@ -159,6 +159,26 @@ export function tradesOfTx(signer: string, transfers: Transfer[], prices: Leg[],
   return out;
 }
 
+/** Services that buy a coin with their own money for a wallet that paid them elsewhere; its trade gets via "for:<contract>".
+ *  Only ones someone looked at (scripts: many buyers, many coins, one buyer a tx): a rule for every such tx would let
+ *  anyone buy a coin "for" a known wallet and have it read as that wallet's purchase. */
+export const BUYS_FOR = new Set(["0x5399d94d2cab7c252a6034042e1917a0e5e17a18"]); // "DepositPool", unverified: 2,075 of 2,089 txs one purchase, 938 wallets, 274 coins (2027-01-01)
+
+/** PURE. The purchase a service made, as the trade of the wallet it was for: of each bought token the one that ends up with the
+ *  most of it, if it sends nothing; of those the one worth the most (a pool's hook keeps a little, often in another token).
+ *  It cost what the service paid in USDG, else the swaps' price. */
+export function boughtFor(transfers: Transfer[], legs: Leg[], service: string): Trade[] {
+  const best = [...new Set(legs.filter((l) => BigInt(l.token_delta) > 0n).map((l) => l.token))].flatMap((token) => {
+    const net = new Map<string, bigint>();
+    for (const t of transfers) if (t.token === token) for (const [who, d] of [[t.from, -BigInt(t.amount)], [t.to, BigInt(t.amount)]] as const) net.set(who, (net.get(who) ?? 0n) + d);
+    const top = [...net].reduce((a, b) => (b[1] > a[1] ? b : a), ["", 0n] as [string, bigint])[0];
+    return !top || top === ZERO || transfers.some((t) => t.from === top) ? [] : tradesOfTx(top, transfers, legs, []).filter((t) => t.token === token);
+  }).sort((a, b) => (b.usd ?? 0) - (a.usd ?? 0))[0];
+  if (!best) return [];
+  const paid = transfers.reduce((a, t) => a + (t.token !== USDG ? 0 : (t.from === service ? 1 : 0) - (t.to === service ? 1 : 0)) * Number(t.amount), 0) / 1e6;
+  return [{ ...best, ...(paid > 0 ? { usd: paid } : {}), via: `for:${service}` }];
+}
+
 /** PURE. Does the tx swap a token both ways? */
 export const twoWay = (legs: Leg[]) => legs.some((a) => BigInt(a.token_delta) > 0n && legs.some((b) => b.token === a.token && BigInt(b.token_delta) < 0n));
 
@@ -219,7 +239,11 @@ export async function tradesIn(from: number, to: number, o?: Only, unpriced: (Le
     && tradesOfTx(tx.callee, transfers.get(tx.tx_hash) ?? [], prices.get(tx.tx_hash) ?? [], []).length).map((tx) => tx.callee);
   const wallets = moved.length ? await operated(moved) : new Set<string>();
   const walletOf = (tx: { signer: string; callee: string }) => (tx.callee !== tx.signer && wallets.has(tx.callee) ? tx.callee : undefined);
-  const of = (tx: { tx_hash: string; signer: string; callee: string }, legs: Leg[]) => tradesOfTx(tx.signer, transfers.get(tx.tx_hash) ?? [], legs, ops.get(tx.tx_hash) ?? [], walletOf(tx));
+  const of = (tx: { tx_hash: string; signer: string; callee: string }, legs: Leg[]): Trade[] => {
+    const xs = transfers.get(tx.tx_hash) ?? [], bought = BUYS_FOR.has(tx.callee) ? boughtFor(xs, legs, tx.callee) : [];
+    if (bought.length) return bought;
+    return tradesOfTx(tx.signer, xs, legs, ops.get(tx.tx_hash) ?? [], walletOf(tx));
+  };
   const got = new Map(txs.map((tx) => [tx.tx_hash, of(tx, prices.get(tx.tx_hash) ?? [])]));
   // Sales and purchases that our swaps explain only in part: the rest may be a market maker's fill (~1% of the txs)
   const part = txs.filter((tx) => got.get(tx.tx_hash)!.some((t) => t.usd === null) || short(got.get(tx.tx_hash)!, prices.get(tx.tx_hash) ?? []).length);
