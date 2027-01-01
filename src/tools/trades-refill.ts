@@ -8,6 +8,7 @@
 // --skip leaves a token's trades alone: wstO was worth $0.84 as the other coin, carried a day from one thin trade, when its own
 // pools said $0.25-0.43 (2026-12-23; the other coins agreed with their own pools, 99% of $139M).
 // `node src/tools/trades-refill.ts [--dry] [--skip <token>] <from-block> <to-block>` (from excluded); a line per 50 ranges.
+import { cfg } from "../config.ts";
 import { insert, inSpan, rows, span, workload } from "../ch.ts";
 import { tradesIn, type TradeRow } from "../projector/trades.ts";
 
@@ -34,6 +35,9 @@ if (import.meta.main) {
   if (!(lo > 0 && hi > lo)) throw new Error("usage: trades-refill.ts [--dry] [--skip <token>] <from-block> <to-block>");
   const sum = { ranges: 0, same: 0, raised: 0, raisedUsd: 0, lowered: 0, loweredUsd: 0, added: 0, addedUsd: 0 }, top: { usd: number; what: string }[] = [], t0 = Date.now();
   await workload.run("bulk", async () => {
+    // ev_trades drops its rows after RAW_TTL_DAYS: one that is gone looks missing here and would be counted a second time (10,571 were, but for the next trap, 2027-01-01)
+    const [first] = await rows<{ t: number }>("SELECT toUnixTimestamp(time) AS t FROM raw_blocks WHERE number = {lo:UInt64} LIMIT 1", { lo });
+    if (!first || first.t < t0 / 1000 - cfg.rawTtlDays * 86_400 + 1_800) throw new Error(`block ${lo} is within half an hour of ev_trades' ${cfg.rawTtlDays} days, or past them`);
     for (let from = lo; from < hi; from += W) {
       const to = Math.min(from + W, hi), r = { from, to, ...await span(from, to) };
       const now = (await tradesIn(from, to)).filter((t) => t.token !== skip);
@@ -51,7 +55,8 @@ if (import.meta.main) {
       }
       sum.same += now.length - out.filter((t) => t.sign > 0).length; sum.ranges++;
       if (top.length > 2_000) { top.sort((a, b) => b.usd - a.usd); top.length = 40; }
-      if (!dry && out.length) await insert("ev_trades", out, `refill:${from}-${to}`);
+      // t0: a token of an earlier run over the same blocks would have ClickHouse drop the insert without a word
+      if (!dry && out.length) await insert("ev_trades", out, `refill:${t0}:${from}-${to}`);
       if (sum.ranges % 50 === 0 || to === hi) console.log(JSON.stringify({ at: new Date().toISOString(), to, ...sum, raisedUsd: Math.round(sum.raisedUsd), loweredUsd: Math.round(sum.loweredUsd), addedUsd: Math.round(sum.addedUsd), s: Math.round((Date.now() - t0) / 1000) }));
     }
   });
