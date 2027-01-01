@@ -102,8 +102,14 @@ export function tradesOfTx(signer: string, transfers: Transfer[], prices: Leg[],
       // Swaps both ways: the coin passed through, and the wallet traded what was left of it, not all of it. A route that left
       // 3,989 wei of NVDA was a purchase for $1,040, one that bought for $46.60 over nine swaps back and forth a $962 one
       // (18,307 such trades, $3.7M in 14 days, 2027-01-01). So never more than what it moved at the dearest of its swaps.
+      // Not so when the pool made the swap back: a v4 hook that takes its fee in the bought coin and sells it in the same tx. The
+      // wallet paid the full price for what arrived (62,000 purchases in 14 days, 1-3% each). The hook calls that swap itself, a
+      // route makes all of its own: the payments agree in 4,105 of 4,122. A fee leaves the wallet most of it, too: routes and
+      // liquidity deposits that use several contracts leave a speck.
+      const most = delta > 0n && 2n * delta > same.reduce((a, p) => a + BigInt(p.token_delta), 0n);
+      const back = of.filter((p) => !same.includes(p) && (!most || !p.sender || same.some((s) => s.sender === p.sender)));
       const sum = valued.reduce((a, p) => a + p.usd!, 0), dearest = Math.max(...valued.map((p) => p.usd! / Number(size(BigInt(p.token_delta)))));
-      const k = same.length < of.length && sum > 0 ? Math.min(1, (dearest * Number(size(delta))) / sum) : 1;
+      const k = back.length && sum > 0 ? Math.min(1, (dearest * Number(size(delta))) / sum) : 1;
       out.push({
         wallet: seg.actor, token, amount: delta, via: seg.via,
         usd: priced ? k * sum : null,
@@ -113,6 +119,9 @@ export function tradesOfTx(signer: string, transfers: Transfer[], prices: Leg[],
   }
   return out;
 }
+
+/** PURE. Does the tx swap a token both ways? */
+export const twoWay = (legs: Leg[]) => legs.some((a) => BigInt(a.token_delta) > 0n && legs.some((b) => b.token === a.token && BigInt(b.token_delta) < 0n));
 
 const delegated = new Map<string, boolean>();
 /** Those of the accounts that are EIP-7702 delegated wallets, by their code at the tip: asked once each (a few an hour). */
@@ -156,6 +165,11 @@ export async function tradesIn(from: number, to: number, o?: Only, unpriced: (Le
     `SELECT tx_hash, log_index, token, \`from\`, \`to\`, toString(amount) AS amount FROM ev_transfers WHERE standard = 'erc20' AND sign = 1 AND ${inRange}`, r));
   const prices = byTx([...(await rows<Leg & { tx_hash: string; quote_delta: string; eth_usd: number }>(
     `SELECT tx_hash, log_index, token, quote, toString(token_delta) AS token_delta, toString(quote_delta) AS quote_delta, usd, quote_amount, eth_usd FROM ev_prices WHERE sign = 1 AND ${inRange}`, r)).flatMap(bothLegs), ...unpriced]);
+  const back = [...prices].filter(([, legs]) => twoWay(legs)).map(([h]) => h);
+  for (let i = 0; i < back.length; i += 1_000)
+    for (const s of await rows<{ tx_hash: string; log_index: number; sender: string }>(
+      `SELECT tx_hash, log_index, sender FROM ev_swaps WHERE block > {from:UInt64} AND block <= {to:UInt64} AND ${inSpan()} AND sign = 1 AND tx_hash IN {h:Array(String)}`, { ...r, h: back.slice(i, i + 1_000) }))
+      for (const l of prices.get(s.tx_hash)!) if (l.log_index === s.log_index) l.sender = s.sender;
   const ops = byTx(await rows<UserOp & { tx_hash: string }>(
     `SELECT tx_hash, log_index, concat('0x', substring(topic2, 27)) AS sender FROM raw_logs WHERE topic0 = {uoe:String} AND ${inRange} ORDER BY log_index`,
     { ...r, uoe: USER_OP_EVENT }));

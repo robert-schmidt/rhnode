@@ -118,7 +118,8 @@ export function unpaid<S extends Swap & Tx & { verified: number; factory: string
 const PAID_VENUES = ["v2", "v3", "omm"]; // v4 and curves: only their own manager's / launchpad's logs are decoded
 
 /** A swap's token side for the trades: usd null when it has no price. */
-export type Leg = { log_index: number; token: string; quote: string; token_delta: string; usd: number | null; quote_amount: number };
+/** sender: who called the swap, where tradesOfTx needs it (a tx that swaps a token both ways). */
+export type Leg = { log_index: number; token: string; quote: string; token_delta: string; usd: number | null; quote_amount: number; sender?: string };
 
 /** PURE. The legs of a swap that priceSwap left without a price: each side that isn't a quote asset, trader-side delta,
  *  no worth. A WETH/ETH pool (both sides quote assets) has none. */

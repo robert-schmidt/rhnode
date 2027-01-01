@@ -33,7 +33,7 @@ const FLUSH = 50_000, DRY = process.env.DRY === "1", REFILL = process.env.REFILL
 const SORTED = { workload: "bulk", max_threads: 2, max_memory_usage: "1200000000", max_bytes_before_external_sort: "100000000",
   max_bytes_ratio_before_external_sort: 0, max_block_size: 16384,
   cancel_http_readonly_queries_on_client_close: 1 };
-type Swap = { block: string; tx_index: number; log_index: number; tx_hash: string; ts: number; venue: "v2" | "v3" | "v4"; pool: string; a0: string; a1: string; sqrt: string; tx_from: string; emitter: string };
+type Swap = { block: string; tx_index: number; log_index: number; tx_hash: string; ts: number; venue: "v2" | "v3" | "v4"; pool: string; a0: string; a1: string; sqrt: string; tx_from: string; emitter: string; sender: string };
 type Transfer = { block: string; tx_index: number; log_index: number; batch_index: number; token: string; from: string; to: string; amount: string };
 type Pool = { token0: string; token1: string; verified: number };
 
@@ -150,7 +150,7 @@ async function main(from: number, to: number) {
   console.error(`[hist-trades] ${from}..${to}: ${ps.length} pools (${pools.size} resolved, ${v23.length} v2/v3 looked up), ETH/USD in ${ethKeys.length} minutes, ${bPriced}/${bridged.length} bridge tokens priced, ${ops.size} userOp txs, ${relays.size} Relay fills`);
 
   // swaps and transfers, each sorted by tx: walk them together
-  const [swaps, transfers] = await Promise.all([sorted<Swap>(`SELECT * FROM (${both("block, tx_index, log_index, tx_hash, toUnixTimestamp(time) AS ts, venue, pool, toString(amount0) AS a0, toString(amount1) AS a1, toString(sqrt_price_x96) AS sqrt, tx_from, emitter",
+  const [swaps, transfers] = await Promise.all([sorted<Swap>(`SELECT * FROM (${both("block, tx_index, log_index, tx_hash, toUnixTimestamp(time) AS ts, venue, pool, toString(amount0) AS a0, toString(amount1) AS a1, toString(sqrt_price_x96) AS sqrt, tx_from, emitter, sender",
     "kept_swaps", "ev_swaps", `sign = 1 AND ${win}`)}) ORDER BY block, tx_index, log_index`),
     sorted<Transfer>(`SELECT * FROM (${both("block, tx_index, log_index, batch_index, token, `from`, `to`, toString(amount) AS amount",
     "kept_transfers", "ev_transfers", `standard = 'erc20' AND sign = 1 AND ${win}`)}) ORDER BY block, tx_index, log_index, batch_index`)]);
@@ -211,8 +211,8 @@ async function main(from: number, to: number) {
       if (!pl) continue;
       const br = !(pl.token0 in QUOTE_DECIMALS) && !(pl.token1 in QUOTE_DECIMALS) ? bridgesAt(s.ts, pl) : undefined;
       const q = priceSwap({ ...s, ...pl }, decimals.get(sides(pl.token0, pl.token1, br)?.token ?? ""), ethAt(s.ts), br);
-      if (q) { priced++; legs.push({ log_index: s.log_index, token: q.token, quote: q.quote, token_delta: q.tokenDelta.toString(), quote_delta: q.quoteDelta.toString(), usd: q.usd, quote_amount: q.quoteAmount } as Leg); }
-      else { const u = unpricedLegs({ ...s, ...pl }); unpriced += u.length ? 1 : 0; legs.push(...u); }
+      if (q) { priced++; legs.push({ log_index: s.log_index, token: q.token, quote: q.quote, token_delta: q.tokenDelta.toString(), quote_delta: q.quoteDelta.toString(), usd: q.usd, quote_amount: q.quoteAmount, sender: s.sender } as Leg); }
+      else { const u = unpricedLegs({ ...s, ...pl }); unpriced += u.length ? 1 : 0; legs.push(...u.map((l) => ({ ...l, sender: s.sender }))); }
     }
     await emit(tx, legs, tx.tx_from, await transfersOf(tx), cur.map((s) => s.emitter));
     txs++; cur = [];

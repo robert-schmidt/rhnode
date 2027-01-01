@@ -112,6 +112,10 @@ test("a coin that only passed through the wallet: what is left of it has its own
   assert.deepEqual(t.map((x) => [x.token, x.amount, Math.round(x.usd! * 10) / 10]), [[MU, 1n, 0.1], [TOKEN, 500n, 999.9]]);
   // most of it came and went at a twentieth of the price: what stayed is what the dear swap bought
   assert.equal(tradesOfTx(A, [tr(1, TOKEN, POOL, A, 2000n), tr(3, TOKEN, A, POOL, 1900n)], [px(2, 100n, 960), px(2, 1900n, 1), px(4, -1900n, 1)], [])[0].usd, 960);
+  // the pool's hook took 2% of the coin and sold it itself: the wallet paid the full price; its own route selling 2% is another matter
+  const fee = (who: string) => tradesOfTx(A, [tr(1, TOKEN, POOL, A, 98n)], [{ ...px(2, 100n, 50), sender: ROUTER }, { ...px(4, -2n, 1), sender: who }], [])[0].usd;
+  assert.deepEqual([fee(POOL), fee(ROUTER)], [50, 49]);
+  assert.equal(tradesOfTx(A, [tr(1, TOKEN, POOL, A, 2n)], [{ ...px(2, 100n, 50), sender: ROUTER }, { ...px(4, -98n, 49), sender: POOL }], [])[0].usd, 1);
   // one way only, a transfer tax took part of it: the whole price was paid for what arrived
   assert.equal(tradesOfTx(A, [tr(1, TOKEN, POOL, A, 90n)], [px(2, 100n, 50)], [])[0].usd, 50);
 });
