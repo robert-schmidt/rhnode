@@ -109,6 +109,16 @@ export function tradesOfTx(signer: string, transfers: Transfer[], prices: Leg[],
 /** Trades for every tx in (from, to] with a swap, priced (ev_prices) or not (unpriced: derivePrices' legs), plus Relay
  *  fills. only (src/tools/venue-backfill.ts): just txs with a price of that subset and no trade yet, no Relay fills. */
 export async function deriveTrades(from: number, to: number, o?: Only, unpriced: (Leg & { tx_hash: string })[] = []): Promise<number> {
+  const out = await tradesIn(from, to, o, unpriced);
+  await insert("ev_trades", out, `${o ? `${o.tag}-` : ""}trades:${from}-${to}`);
+  return out.length;
+}
+
+export type TradeRow = { block: string; tx_index: number; tx_hash: string; time: string; wallet: string; token: string; side: "buy" | "sell"; amount: string;
+  usd: number; eth: number; priced: number; via: string; keep: number; sign: number };
+
+/** deriveTrades' rows, not stored (src/tools/trades-refill.ts compares them with the stored ones). */
+export async function tradesIn(from: number, to: number, o?: Only, unpriced: (Leg & { tx_hash: string })[] = []): Promise<TradeRow[]> {
   // ponytail: the unpriced txs travel as a query parameter (~90 in a 5,000-block range; a 128 KB field holds ~1,700)
   const u = [...new Set(unpriced.map((l) => l.tx_hash))];
   const r = { from, to, u, ...await span(from, to), ...(o ? { only_pools: o.pools ?? [] } : {}) };
@@ -146,7 +156,7 @@ export async function deriveTrades(from: number, to: number, o?: Only, unpriced:
     }
   }
 
-  const out: object[] = [];
+  const out: TradeRow[] = [];
   for (const tx of txs) {
     for (const t of got.get(tx.tx_hash)!) {
       out.push({ block: tx.block, tx_index: tx.tx_index, tx_hash: tx.tx_hash, time: tx.time, wallet: t.wallet, token: t.token,
@@ -154,7 +164,7 @@ export async function deriveTrades(from: number, to: number, o?: Only, unpriced:
         via: t.via, keep: tx.keep, sign: 1 });
     }
   }
-  if (o) { await insert("ev_trades", out, `${o.tag}-trades:${from}-${to}`); return out.length; }
+  if (o) return out;
   // Relay fills: the recipient bought, paid in USDG and/or WETH on the solver's side.
   // The last day first (a day partition or two instead of all of raw), then everything.
   const lastEthUsd = (bound: string) => rows<{ p: number }>(`SELECT eth_usd AS p FROM ev_prices WHERE block <= {to:UInt64} AND eth_usd > 0 ${bound} ORDER BY block DESC LIMIT 1`, r);
@@ -163,10 +173,9 @@ export async function deriveTrades(from: number, to: number, o?: Only, unpriced:
     `SELECT block, tx_index, tx_hash, time, recipient, token, toString(amount) AS amount, toString(usdg_in) AS usdg_in, toString(weth_in) AS weth_in, keep
      FROM ev_relay WHERE block > {from:UInt64} AND block <= {to:UInt64} AND ${inSpan()} AND sign = 1`, r)) {
     // a recipient who signed the fill and bought through a priced swap (a curve, a pool) has its trade already
-    if (out.some((o) => (o as { tx_hash: string }).tx_hash === f.tx_hash && (o as { wallet: string }).wallet === f.recipient && (o as { token: string }).token === f.token)) continue;
+    if (out.some((t) => t.tx_hash === f.tx_hash && t.wallet === f.recipient && t.token === f.token)) continue;
     out.push({ block: f.block, tx_index: f.tx_index, tx_hash: f.tx_hash, time: f.time, wallet: f.recipient, token: f.token, side: "buy",
       amount: f.amount, ...fillValue(f, ethUsd, prices.get(f.tx_hash) ?? []), via: "relay", keep: f.keep, sign: 1 });
   }
-  await insert("ev_trades", out, `trades:${from}-${to}`);
-  return out.length;
+  return out;
 }

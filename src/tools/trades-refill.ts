@@ -1,0 +1,56 @@
+// Stored trades brought to today's rules (2027-01-01): a market maker's part of a split trade, and the second coin of a two-coin
+// swap. The blocks whose raw rows are still here (RAW_TTL_DAYS) are derived again with the projector's own tradesIn and compared
+// with ev_trades; only trades worth more now, and trades that were missing, are written. A correction is the old row with
+// sign -1 (keep 0) and the new one, as in relay-zero-fix.ts: agg_wallet_token takes the difference, kept_trades the last row.
+// A stored trade that the derivation doesn't give (its swaps had no price: tradesIn isn't told of those) is left alone; so are
+// Relay fills. Running it again finds nothing to do.
+// `node src/tools/trades-refill.ts [--dry] <from-block> <to-block>` (from excluded); a line per 50 ranges.
+import { insert, inSpan, rows, span, workload } from "../ch.ts";
+import { tradesIn, type TradeRow } from "../projector/trades.ts";
+
+type Old = TradeRow & { n: number };
+const key = (t: { tx_hash: string; wallet: string; token: string }) => `${t.tx_hash}:${t.wallet}:${t.token}`;
+
+/** PURE. The rows that turn the stored trades into the derived ones; kept: the keys kept_trades holds (their new row must reach it). */
+export function corrections(old: Old[], now: TradeRow[], kept: Set<string>): TradeRow[] {
+  const was = new Map(old.map((t) => [key(t), t]));
+  return now.flatMap((t) => {
+    const o = was.get(key(t));
+    if (t.via === "relay" || !t.priced || !(t.usd > 0)) return [];
+    if (!o) return [t];
+    if (o.n !== 1 || o.via !== t.via || o.side !== t.side || o.amount !== t.amount || t.usd <= o.usd * 1.01) return [];
+    const { n: _, ...row } = o;
+    return [{ ...row, keep: 0, sign: -1 }, { ...t, keep: t.keep || (kept.has(key(t)) ? 1 : 0) }];
+  });
+}
+
+if (import.meta.main) {
+  const args = process.argv.slice(2), dry = args[0] === "--dry"; if (dry) args.shift();
+  const [lo, hi] = args.map(Number), W = 2_500;
+  if (!(lo > 0 && hi > lo)) throw new Error("usage: trades-refill.ts [--dry] <from-block> <to-block>");
+  const sum = { ranges: 0, same: 0, raised: 0, raisedUsd: 0, added: 0, addedUsd: 0 }, top: { usd: number; what: string }[] = [], t0 = Date.now();
+  await workload.run("bulk", async () => {
+    for (let from = lo; from < hi; from += W) {
+      const to = Math.min(from + W, hi), r = { from, to, ...await span(from, to) };
+      const now = await tradesIn(from, to);
+      const old = await rows<Old>(`SELECT toString(block) AS block, tx_index, tx_hash, any(time) AS time, wallet, token, any(side) AS side, toString(any(amount)) AS amount,
+          sum(t.usd * sign) AS usd, sum(t.eth * sign) AS eth, toUInt8(sum(t.priced * sign)) AS priced, any(via) AS via, max(t.keep) AS keep, toInt32(sum(sign)) AS n
+        FROM ev_trades AS t WHERE t.block > {from:UInt64} AND t.block <= {to:UInt64} AND ${inSpan("t.time")} GROUP BY block, tx_index, tx_hash, wallet, token HAVING n != 0`, r);
+      const was = new Map(old.map((t) => [key(t), t])), tx = [...new Set(corrections(old, now, new Set()).filter((t) => was.has(key(t))).map((t) => t.tx_hash))];
+      const kept = new Set(tx.length ? (await rows<TradeRow>(`SELECT tx_hash, wallet, token FROM kept_trades WHERE block > {from:UInt64} AND block <= {to:UInt64} AND wallet IN {w:Array(String)} AND tx_hash IN {tx:Array(String)}`,
+        { ...r, tx, w: [...new Set(old.filter((t) => tx.includes(t.tx_hash)).map((t) => t.wallet))] })).map(key) : []);
+      const out = corrections(old, now, kept);
+      for (const t of out) if (t.sign > 0) {
+        const o = was.get(key(t)), d = t.usd - (o?.usd ?? 0);
+        if (o) { sum.raised++; sum.raisedUsd += d; } else { sum.added++; sum.addedUsd += d; }
+        top.push({ usd: d, what: `${t.tx_hash} ${t.side} ${t.token} ${Math.round(o?.usd ?? 0)} -> ${Math.round(t.usd)}${o ? "" : " (new)"}` });
+      }
+      sum.same += now.length - out.filter((t) => t.sign > 0).length; sum.ranges++;
+      if (top.length > 2_000) { top.sort((a, b) => b.usd - a.usd); top.length = 40; }
+      if (!dry && out.length) await insert("ev_trades", out, `refill:${from}-${to}`);
+      if (sum.ranges % 50 === 0 || to === hi) console.log(JSON.stringify({ at: new Date().toISOString(), to, ...sum, raisedUsd: Math.round(sum.raisedUsd), addedUsd: Math.round(sum.addedUsd), s: Math.round((Date.now() - t0) / 1000) }));
+    }
+  });
+  console.log(top.sort((a, b) => b.usd - a.usd).slice(0, 40).map((t) => t.what).join("\n"));
+  process.exit(0); // own exit: open sockets would keep a one-off alive
+}
