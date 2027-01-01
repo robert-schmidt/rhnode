@@ -1,7 +1,7 @@
 // Stored trades brought to today's rules (2027-01-01): a market maker's part of a split trade, and the second coin of a two-coin
 // swap; later that day the worth of coins that only passed through a wallet (lowered), operated wallets and makers' fills (added).
 // The blocks whose raw rows are still here (RAW_TTL_DAYS) are derived again with the projector's own tradesIn and compared
-// with ev_trades; trades worth more or less now by over 1%, and trades that were missing, are written. A correction is the old row with
+// with ev_trades; trades worth more or less now by over 0.2% (1% left every pool that keeps a fee of 1% out, 2027-01-01), and trades that were missing, are written. A correction is the old row with
 // sign -1 (keep 0) and the new one, as in relay-zero-fix.ts: agg_wallet_token takes the difference, kept_trades the last row.
 // A stored trade that the derivation doesn't give (its swaps had no price: tradesIn isn't told of those) is left alone; so are
 // Relay fills. Running it again finds nothing to do.
@@ -23,7 +23,7 @@ export function corrections(old: Old[], now: TradeRow[], kept: Set<string>): Tra
     const o = was.get(key(t));
     if (t.via === "relay" || !t.priced || !(t.usd > 0)) return [];
     if (!o) return [t];
-    if (o.n !== 1 || o.via !== t.via || o.side !== t.side || o.amount !== t.amount || Math.abs(t.usd - o.usd) <= 0.01 * Math.max(t.usd, o.usd)) return [];
+    if (o.n !== 1 || o.via !== t.via || o.side !== t.side || o.amount !== t.amount || Math.abs(t.usd - o.usd) <= 0.002 * Math.max(t.usd, o.usd)) return [];
     const { n: _, ...row } = o;
     return [{ ...row, keep: 0, sign: -1 }, { ...t, keep: t.keep || (kept.has(key(t)) ? 1 : 0) }];
   });
