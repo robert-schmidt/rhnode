@@ -4,7 +4,9 @@
 // sign -1 (keep 0) and the new one, as in relay-zero-fix.ts: agg_wallet_token takes the difference, kept_trades the last row.
 // A stored trade that the derivation doesn't give (its swaps had no price: tradesIn isn't told of those) is left alone; so are
 // Relay fills. Running it again finds nothing to do.
-// `node src/tools/trades-refill.ts [--dry] <from-block> <to-block>` (from excluded); a line per 50 ranges.
+// --skip leaves a token's trades alone: wstO was worth $0.84 as the other coin, carried a day from one thin trade, when its own
+// pools said $0.25-0.43 (2026-12-23; the other coins agreed with their own pools, 99% of $139M).
+// `node src/tools/trades-refill.ts [--dry] [--skip <token>] <from-block> <to-block>` (from excluded); a line per 50 ranges.
 import { insert, inSpan, rows, span, workload } from "../ch.ts";
 import { tradesIn, type TradeRow } from "../projector/trades.ts";
 
@@ -26,13 +28,14 @@ export function corrections(old: Old[], now: TradeRow[], kept: Set<string>): Tra
 
 if (import.meta.main) {
   const args = process.argv.slice(2), dry = args[0] === "--dry"; if (dry) args.shift();
+  const skip = args[0] === "--skip" ? args.splice(0, 2)[1].toLowerCase() : "";
   const [lo, hi] = args.map(Number), W = 2_500;
-  if (!(lo > 0 && hi > lo)) throw new Error("usage: trades-refill.ts [--dry] <from-block> <to-block>");
+  if (!(lo > 0 && hi > lo)) throw new Error("usage: trades-refill.ts [--dry] [--skip <token>] <from-block> <to-block>");
   const sum = { ranges: 0, same: 0, raised: 0, raisedUsd: 0, added: 0, addedUsd: 0 }, top: { usd: number; what: string }[] = [], t0 = Date.now();
   await workload.run("bulk", async () => {
     for (let from = lo; from < hi; from += W) {
       const to = Math.min(from + W, hi), r = { from, to, ...await span(from, to) };
-      const now = await tradesIn(from, to);
+      const now = (await tradesIn(from, to)).filter((t) => t.token !== skip);
       const old = await rows<Old>(`SELECT toString(block) AS block, tx_index, tx_hash, any(time) AS time, wallet, token, any(side) AS side, toString(any(amount)) AS amount,
           sum(t.usd * sign) AS usd, sum(t.eth * sign) AS eth, toUInt8(sum(t.priced * sign)) AS priced, any(via) AS via, max(t.keep) AS keep, toInt32(sum(sign)) AS n
         FROM ev_trades AS t WHERE t.block > {from:UInt64} AND t.block <= {to:UInt64} AND ${inSpan("t.time")} GROUP BY block, tx_index, tx_hash, wallet, token HAVING n != 0`, r);
