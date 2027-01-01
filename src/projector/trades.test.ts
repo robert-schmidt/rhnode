@@ -108,6 +108,10 @@ test("a part of a sale that goes through another coin is worth what that coin ma
   // a swap log of two coins without a price (0xbc348bd5f0…), and the same for a purchase
   const two = (d: bigint) => [{ ...px(5, d * 600n, 0), quote: MID, usd: null }, { ...px(5, -d * 2_356n, 0), token: MID, quote: TOKEN, usd: null }, { ...px(9, d * 2_310n, 15_174), token: MID }];
   for (const d of [-1n, 1n]) assert.equal(throughLegs(two(d))[0].usd, 15_174);
+  // the other coin's market price says something else: what it made counts; and through two coins in a row
+  assert.equal(throughLegs(two(-1n).map((l) => (l.log_index === 5 ? { ...l, usd: 99_999 } : l)))[0].usd, 15_174);
+  const END = "0x00000000000000000000000000000000000000ee", hop = [...two(-1n).slice(0, 2), { ...px(7, -2_356n, 0), token: MID, quote: END, usd: null }, { ...px(7, 50n, 0), token: END, quote: MID, usd: null }, { ...px(9, -50n, 800), token: END }];
+  assert.equal(throughLegs(hop)[0].usd, 800);
 });
 
 // 0xbfe99f385d… (2026-12-31): hook pools handed the coins on to another pool, and both logged them: $3,375 kept, $1,675 paid

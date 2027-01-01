@@ -37,19 +37,27 @@ export function fillValue(f: { token: string; amount: string; usdg_in: string; w
   return u > 0 ? { usd: u, eth: k * bought.filter((l) => l.quote === WETH || l.quote === NATIVE_ETH).reduce((a, l) => a + l.quote_amount, 0), priced: 1 } : { usd: 0, eth, priced: 0 };
 }
 
-/** PURE. The tx's legs, where a swap of two coins that has no price is worth what its second coin made (or cost) in the same tx: a sale
- *  that went partly coin -> other coin -> USDG was kept without that part, $10,164 of $25,319 paid (2027-01-01). The second coin must
- *  pass through, all but a fee, and its money is shared out by amount, so none of it counts twice.
- *  ponytail: one coin in between; a route over two unpriced ones stays short. */
+/** PURE. The tx's legs, where a swap of two coins is worth what its second coin made (or cost) in the same tx: a sale that went
+ *  partly coin -> other coin -> USDG was kept without that part when the other coin had no price, $10,164 of $25,319 paid, and with
+ *  the other coin's market price it can be far off ($46,774 for $527 paid, a coin that hardly trades; 2027-01-01). The second coin
+ *  must pass through, all but a fee, and its money is shared out by amount, so none of it counts twice. Else the leg stays as it is. */
 export function throughLegs<L extends Leg>(legs: L[]): L[] {
-  return legs.map((l) => {
-    const mid = l.usd === null && !(l.quote in QUOTE_DECIMALS) ? legs.find((m) => m.log_index === l.log_index && m.token === l.quote) : undefined;
-    if (!mid) return l;
-    const sum = (ls: Leg[]) => ls.reduce((a, m) => a + Math.abs(Number(m.token_delta)), 0), up = BigInt(mid.token_delta) > 0n;
-    const of = legs.filter((m) => m.token === l.quote), came = sum(of.filter((m) => BigInt(m.token_delta) > 0n === up)), back = of.filter((m) => BigInt(m.token_delta) > 0n !== up), paid = back.filter((m) => m.usd !== null);
-    const went = sum(back), usd = paid.reduce((a, m) => a + m.usd!, 0);
-    return usd > 0 && paid.length === back.length && went > 0.9 * came && went < 1.1 * came ? { ...l, usd: (usd * Math.abs(Number(mid.token_delta))) / came } : l;
-  });
+  const out = [...legs], sure = new Set(legs.flatMap((l, i) => (l.usd !== null && l.quote in QUOTE_DECIMALS ? [i] : [])));
+  const sum = (is: number[]) => is.reduce((a, i) => a + Math.abs(Number(legs[i].token_delta)), 0);
+  for (let round = 0; round < 3; round++) { // a coin in between may itself have been sold through another one
+    const found: [number, number][] = [];
+    legs.forEach((l, i) => {
+      const mid = sure.has(i) || l.quote in QUOTE_DECIMALS ? undefined : legs.find((m) => m.log_index === l.log_index && m.token === l.quote);
+      if (!mid) return;
+      const up = BigInt(mid.token_delta) > 0n, of = legs.flatMap((m, j) => (m.token === l.quote ? [j] : []));
+      const came = sum(of.filter((j) => BigInt(legs[j].token_delta) > 0n === up)), back = of.filter((j) => BigInt(legs[j].token_delta) > 0n !== up), went = sum(back);
+      if (!back.length || !back.every((j) => sure.has(j)) || went < 0.9 * came || went > 1.1 * came) return;
+      found.push([i, (back.reduce((a, j) => a + out[j].usd!, 0) * Math.abs(Number(mid.token_delta))) / came]);
+    });
+    if (!found.length) break;
+    for (const [i, usd] of found) { out[i] = { ...out[i], usd }; sure.add(i); }
+  }
+  return out;
 }
 
 /** PURE. The fills of a tx that no swap log tells: an address that is neither an actor nor a venue we decode (known: the contracts
@@ -196,7 +204,7 @@ export async function tradesIn(from: number, to: number, o?: Only, unpriced: (Le
     `SELECT tx_hash, log_index, token, \`from\`, \`to\`, toString(amount) AS amount FROM ev_transfers WHERE standard = 'erc20' AND sign = 1 AND ${inRange}`, r));
   const prices = byTx([...(await rows<Leg & { tx_hash: string; quote_delta: string; eth_usd: number }>(
     `SELECT tx_hash, log_index, token, quote, toString(token_delta) AS token_delta, toString(quote_delta) AS quote_delta, usd, quote_amount, eth_usd FROM ev_prices WHERE sign = 1 AND ${inRange}`, r)).flatMap(bothLegs), ...unpriced]);
-  for (const [h, legs] of prices) if (legs.some((l) => l.usd === null)) prices.set(h, throughLegs(legs));
+  for (const [h, legs] of prices) if (legs.some((l) => !(l.quote in QUOTE_DECIMALS))) prices.set(h, throughLegs(legs));
   const back = [...prices].filter(([, legs]) => twoWay(legs)).map(([h]) => h);
   for (let i = 0; i < back.length; i += 1_000)
     for (const s of await rows<{ tx_hash: string; log_index: number; sender: string }>(
