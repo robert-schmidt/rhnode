@@ -29,13 +29,6 @@ export function corrections(old: Old[], now: TradeRow[], kept: Set<string>): Tra
   });
 }
 
-/** tradesIn with the range's unpriced swaps, which it takes as one query parameter: halves for a range that has too many. */
-async function derived(from: number, to: number): Promise<TradeRow[]> {
-  const u = await unpricedIn(from, to);
-  if (to - from > 1 && new Set(u.map((l) => l.tx_hash)).size > 1_500) { const mid = (from + to) >> 1; return [...await derived(from, mid), ...await derived(mid, to)]; }
-  return tradesIn(from, to, undefined, u);
-}
-
 if (import.meta.main) {
   const args = process.argv.slice(2), dry = args[0] === "--dry"; if (dry) args.shift();
   const skip = args[0] === "--skip" ? args.splice(0, 2)[1].toLowerCase() : "";
@@ -48,7 +41,7 @@ if (import.meta.main) {
     if (!first || first.t < t0 / 1000 - cfg.rawTtlDays * 86_400 + 1_800) throw new Error(`block ${lo} is within half an hour of ev_trades' ${cfg.rawTtlDays} days, or past them`);
     for (let from = lo; from < hi; from += W) {
       const to = Math.min(from + W, hi), r = { from, to, ...await span(from, to) };
-      const now = (await derived(from, to)).filter((t) => t.token !== skip);
+      const now = (await tradesIn(from, to, undefined, await unpricedIn(from, to))).filter((t) => t.token !== skip);
       const old = await rows<Old>(`SELECT toString(block) AS block, tx_index, tx_hash, any(time) AS time, wallet, token, any(side) AS side, toString(any(amount)) AS amount,
           sum(t.usd * sign) AS usd, sum(t.eth * sign) AS eth, toUInt8(sum(t.priced * sign)) AS priced, any(via) AS via, max(t.keep) AS keep, toInt32(sum(sign)) AS n
         FROM ev_trades AS t WHERE t.block > {from:UInt64} AND t.block <= {to:UInt64} AND ${inSpan("t.time")} GROUP BY block, tx_index, tx_hash, wallet, token HAVING n != 0`, r);

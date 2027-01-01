@@ -16,7 +16,7 @@ import { insert, inSpan, rows, span } from "../ch.ts";
 import { cfg } from "../config.ts";
 import { NATIVE_ETH, USDG, WETH } from "../chain/constants.ts";
 import { upstream } from "../chain/upstream.ts";
-import { bothLegs, onlySql, QUOTE_DECIMALS, type Leg, type Only } from "./prices.ts";
+import { bothLegs, onlySql, QUOTE_DECIMALS, type Leg, type Only, type Unpriced } from "./prices.ts";
 
 const ZERO = "0x0000000000000000000000000000000000000000";
 export const USER_OP_EVENT = "0x49628fd1471006c1482da88028e9ce4dbb080b815c9b0344d39e5a8e6ec1419f";
@@ -194,7 +194,7 @@ let node: ReturnType<typeof upstream> | undefined;
 
 /** Trades for every tx in (from, to] with a swap, priced (ev_prices) or not (unpriced: derivePrices' legs), plus Relay
  *  fills. only (src/tools/venue-backfill.ts): just txs with a price of that subset and no trade yet, no Relay fills. */
-export async function deriveTrades(from: number, to: number, o?: Only, unpriced: (Leg & { tx_hash: string })[] = []): Promise<number> {
+export async function deriveTrades(from: number, to: number, o?: Only, unpriced: Unpriced[] = []): Promise<number> {
   const out = await tradesIn(from, to, o, unpriced);
   await insert("ev_trades", out, `${o ? `${o.tag}-` : ""}trades:${from}-${to}`);
   return out.length;
@@ -204,9 +204,13 @@ export type TradeRow = { block: string; tx_index: number; tx_hash: string; time:
   usd: number; eth: number; priced: number; via: string; keep: number; sign: number };
 
 /** deriveTrades' rows, not stored (src/tools/trades-refill.ts compares them with the stored ones). */
-export async function tradesIn(from: number, to: number, o?: Only, unpriced: (Leg & { tx_hash: string })[] = []): Promise<TradeRow[]> {
-  // ponytail: the unpriced txs travel as a query parameter (~90 in a 5,000-block range; a 128 KB field holds ~1,700)
+export async function tradesIn(from: number, to: number, o?: Only, unpriced: Unpriced[] = []): Promise<TradeRow[]> {
+  // The unpriced txs travel as a query parameter, and its 128 KB hold ~1,700: a range with more (2,500 busy blocks, 2026-12-20) goes in halves.
   const u = [...new Set(unpriced.map((l) => l.tx_hash))];
+  if (u.length > 1_500 && to - from > 1) {
+    const mid = (from + to) >> 1, low = (l: Unpriced) => Number(l.block) <= mid;
+    return [...await tradesIn(from, mid, o, unpriced.filter(low)), ...await tradesIn(mid, to, o, unpriced.filter((l) => !low(l)))];
+  }
   const r = { from, to, u, ...await span(from, to), ...(o ? { only_pools: o.pools ?? [] } : {}) };
   const only = o ? `${onlySql(o)}) AND hash NOT IN (SELECT tx_hash FROM ev_trades WHERE block > {from:UInt64} AND block <= {to:UInt64} AND ${inSpan()}` : "";
   const txs = await rows<{ block: string; tx_index: number; tx_hash: string; time: string; signer: string; callee: string; keep: number }>(

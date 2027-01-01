@@ -121,6 +121,9 @@ const PAID_VENUES = ["v2", "v3", "omm"]; // v4 and curves: only their own manage
 /** sender: who called the swap, where tradesOfTx needs it (a tx that swaps a token both ways). second: bothLegs made it of the quote coin. */
 export type Leg = { log_index: number; token: string; quote: string; token_delta: string; usd: number | null; quote_amount: number; sender?: string; second?: true };
 
+/** A leg without a price, with its tx. */
+export type Unpriced = Leg & { tx_hash: string; block: string };
+
 /** PURE. The legs of a swap that priceSwap left without a price: each side that isn't a quote asset, trader-side delta,
  *  no worth. A WETH/ETH pool (both sides quote assets) has none. */
 export function unpricedLegs(s: Swap & { log_index: number }): Leg[] {
@@ -131,13 +134,13 @@ export function unpricedLegs(s: Swap & { log_index: number }): Leg[] {
 }
 
 /** The legs of the swaps in (from, to] that have no row in ev_prices: what derivePrices hands the projector, for a later rerun (tradesIn). */
-export async function unpricedIn(from: number, to: number): Promise<(Leg & { tx_hash: string })[]> {
+export async function unpricedIn(from: number, to: number): Promise<Unpriced[]> {
   const inR = `block > {from:UInt64} AND block <= {to:UInt64} AND ${inSpan()}`;
-  return (await rows<Swap & { log_index: number; tx_hash: string }>(
-    `SELECT s.log_index AS log_index, s.tx_hash AS tx_hash, s.venue AS venue, s.pool AS pool, toString(s.amount0) AS a0, toString(s.amount1) AS a1, p.token0 AS token0, p.token1 AS token1
+  return (await rows<Swap & { block: string; log_index: number; tx_hash: string }>(
+    `SELECT toString(s.block) AS block, s.log_index AS log_index, s.tx_hash AS tx_hash, s.venue AS venue, s.pool AS pool, toString(s.amount0) AS a0, toString(s.amount1) AS a1, p.token0 AS token0, p.token1 AS token1
      FROM (SELECT * FROM ev_swaps WHERE ${inR} AND sign = 1 AND (block, log_index) NOT IN (SELECT block, log_index FROM ev_prices WHERE ${inR} AND sign = 1)) AS s
      INNER JOIN (SELECT pool, token0, token1 FROM pools FINAL WHERE pool IN (SELECT pool FROM ev_swaps WHERE ${inR}) AND ok = 1) AS p ON p.pool = s.pool`,
-    { from, to, ...await span(from, to) })).flatMap((s) => unpricedLegs(s).map((l) => ({ ...l, tx_hash: s.tx_hash })));
+    { from, to, ...await span(from, to) })).flatMap((s) => unpricedLegs(s).map((l) => ({ ...l, tx_hash: s.tx_hash, block: s.block })));
 }
 
 /** PURE. A priced swap of two coins as both coins' legs: it is kept as one coin's price with the other as the quote, and a wallet
@@ -157,7 +160,7 @@ export const onlySql = (o?: Only) => (!o ? "" : o.venue ? `AND venue = '${o.venu
  *  ETH/USD the range already holds (its other swaps are priced already), and never a swap that has its price: a subset
  *  run again (pools resolved since, under another tag) adds what is missing. unpriced: gets the legs of the swaps left
  *  without a price, with their tx (deriveTrades takes them). */
-export async function derivePrices(from: number, to: number, only?: Only, unpriced?: (Leg & { tx_hash: string })[]): Promise<number> {
+export async function derivePrices(from: number, to: number, only?: Only, unpriced?: Unpriced[]): Promise<number> {
   if (only) {
     const [r] = await rows<{ p: number }>("SELECT eth_usd AS p FROM ev_prices WHERE block <= {to:UInt64} AND block > {from:UInt64} - 20000 AND eth_usd > 0 ORDER BY block DESC LIMIT 1", { from, to });
     return priceRange(from, to, only, Number(r?.p ?? 0) || null);
@@ -171,7 +174,7 @@ export async function derivePrices(from: number, to: number, only?: Only, unpric
   return priceRange(from, to, undefined, null, unpriced);
 }
 
-async function priceRange(from: number, to: number, o: Only | undefined, fixedEthUsd: number | null, unpriced?: (Leg & { tx_hash: string })[]): Promise<number> {
+async function priceRange(from: number, to: number, o: Only | undefined, fixedEthUsd: number | null, unpriced?: Unpriced[]): Promise<number> {
   const only = onlySql(o);
   const swaps = await rows<Swap & { block: string; tx_index: number; log_index: number; tx_hash: string; time: string; pool: string; tx_from: string; verified: number; factory: string }>(
     `SELECT s.block, s.tx_index, s.log_index, s.tx_hash, s.time, s.venue, s.pool, toString(s.amount0) AS a0, toString(s.amount1) AS a1,
@@ -210,7 +213,7 @@ async function priceRange(from: number, to: number, o: Only | undefined, fixedEt
   const out = [];
   for (const s of swaps) {
     const p = hollow.has(s) ? null : priceSwap(s, decimals.get(sides(s.token0, s.token1, bridges)?.token ?? ""), ethUsd, bridges);
-    if (!p) { for (const l of unpricedLegs(s)) unpriced?.push({ ...l, tx_hash: s.tx_hash }); continue; }
+    if (!p) { for (const l of unpricedLegs(s)) unpriced?.push({ ...l, tx_hash: s.tx_hash, block: s.block }); continue; }
     out.push({
       block: s.block, tx_index: s.tx_index, log_index: s.log_index, tx_hash: s.tx_hash, time: s.time, pool: s.pool, venue: s.venue,
       token: p.token, quote: p.quote, token_delta: p.tokenDelta.toString(), quote_delta: p.quoteDelta.toString(),
